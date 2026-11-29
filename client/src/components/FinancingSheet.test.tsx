@@ -70,14 +70,15 @@ describe("FinancingLine", () => {
     expect(within(c965).getByText("Fixed monthly payment")).toBeInTheDocument();
     expect(within(c965).getByTestId("monthly-965").textContent).toBe("$109/mo");
     expect(within(c965).getByText("Deposit (one third, paid up front)").nextSibling?.textContent).toBe("$3000.00");
-    expect(within(c965).getByText("Financing fee — Plan 965").nextSibling?.textContent).toBe("$183.00");
+    // Kyle, 2026-11-28, "Remove from customer view": no fee line on a card (the fee is inside the amount financed).
+    expect(within(c965).queryByText(/Financing fee/)).toBeNull();
     expect(within(c965).getByText("Amount financed").nextSibling?.textContent).toBe("$6183.00");
 
     const c920 = by("920");
     expect(within(c920).getByText("Suggested equal monthly payment")).toBeInTheDocument();
     expect(within(c920).getByText("6 month promotion")).toBeInTheDocument();
     expect(within(c920).getByTestId("monthly-920").textContent).toBe("$1036/mo");
-    expect(within(c920).getByText("Financing fee — Plan 920").nextSibling?.textContent).toBe("$213.00");
+    expect(within(c920).queryByText(/Financing fee/)).toBeNull();
 
     expect(within(by("924")).getByTestId("monthly-924").textContent).toBe("$351/mo");
     expect(within(by("964")).getByTestId("monthly-964").textContent).toBe("$109/mo");
@@ -96,9 +97,7 @@ describe("FinancingLine", () => {
 
   it("says nothing is chosen or recorded, and shows the selection and its total", () => {
     open();
-    // Reworded 2026-11-27 (Kyle: "when someone chooses financing it needs to be clear they pay a deposit still"):
-    // the note now leads with the deposit; "nothing is chosen or recorded here" is still said, mid-sentence.
-    expect(screen.getByText(/nothing is chosen or recorded here/)).toBeInTheDocument();
+    expect(screen.getByText(/Nothing is chosen or recorded here/)).toBeInTheDocument();
     expect(screen.getByText(/Option A · total \$9000\.00/)).toBeInTheDocument();
   });
 
@@ -146,17 +145,15 @@ describe("FinancingLine - a home-warranty claim", () => {
     render(<FinancingLine financing={COVERED} selected={["A"]} label="Option A" total={9000} />);
     fireEvent.click(screen.getByRole("button", { name: /with financing/ }));
     expect(screen.getByText(/Option A · total \$9000\.00 · warranty covers \$3000\.00 · your share \$6000\.00/)).toBeInTheDocument();
-    // Reworded 2026-11-27 (Kyle): "your share" instead of "the balance", and the deposit is still paid up front.
-    expect(screen.getByText("Financing covers your share after the one-third deposit. The deposit is still paid up front, before we schedule. Estimated monthly payments; nothing is chosen or recorded here.")).toBeInTheDocument();
+    expect(screen.getByText(/Estimated monthly payments on your share shown/)).toBeInTheDocument();
     const c965 = screen.getByRole("region", { name: "Plan 965" });
     expect(within(c965).getByText("Deposit (one third, paid up front)").nextSibling?.textContent).toBe("$2000.00");
   });
 
-  it("without a claim the header is the plain total and the note is the original sentence", () => {
+  it("without a claim the header is the plain total and the note is the neutral sentence (Kyle, 2026-11-28: no deposit or 3% wording in the normal flow)", () => {
     open();
     expect(screen.queryByText(/warranty covers/)).toBeNull();
-    // Reworded 2026-11-27 (Kyle): the old "payments on the total shown" was also wrong - they are worked on the balance after the deposit.
-    expect(screen.getByText("Financing covers the balance after the one-third deposit. The deposit is still paid up front, before we schedule. Estimated monthly payments; nothing is chosen or recorded here.")).toBeInTheDocument();
-    expect(screen.queryByText(/on the total shown/)).toBeNull();
+    expect(screen.getByText("Estimated monthly payments. Nothing is chosen or recorded here.")).toBeInTheDocument();
+    expect(screen.queryByText(/one-third deposit|3%/)).toBeNull();
   });
 });

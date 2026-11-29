@@ -49,8 +49,8 @@ import { createLedgerReplay } from "../services/inventory";
 import { NOT_VOID, PaymentVoidError, VOID_REASON_MAX, voidPayment } from "../services/paymentVoid";
 import { isUnlistedRefundId } from "../services/paymentRefunds";
 import {
-  activeFinancingFeeFor, activeFinancingFeesByRoot, applyFinancingFee, FEE_REMOVE_REASON_MAX, feeDollarsOf, FINANCING_AUTH_MAX, FINANCING_IN_PROGRESS,
-  FinancingFeeError, financingInProgress, financingOptionsFor, recordSynchronyPayment, removeFinancingFee, synchronyCutRows,
+  activeFinancingFeeFor, activeFinancingFeesByRoot, clearFinancingChoice, FEE_REMOVE_REASON_MAX, feeDollarsOf, FINANCING_AUTH_MAX, FINANCING_IN_PROGRESS,
+  FinancingFeeError, financingInProgress, financingOptionsFor, recordSynchronyPayment, removeFinancingFee, synchronyCutRows, verifyFinancing,
 } from "../services/financingFee";
 import { recordObservationsForReceipt, summarizeObservationsByMaterial } from "../services/materialPriceObservations";
 import { emitHubEventSafe } from "../services/hubEvents";
@@ -323,7 +323,7 @@ financialsRouter.post("/payments", asyncHandler(async (req, res) => {
   if (rootEstimateId) {
     const fee = await activeFinancingFeeFor(prisma, [rootEstimateId]);
     if (fee && financingInProgress({ financingFee: fee })) {
-      res.status(409).json({ error: `${FINANCING_IN_PROGRESS} — remove the financing fee first to record a ${body.method} payment.` });
+      res.status(409).json({ error: `${FINANCING_IN_PROGRESS} — remove the financing verification first to record a ${body.method} payment.` });
       return;
     }
   }
@@ -385,7 +385,7 @@ const sendFeeError = (res: express.Response, err: unknown): boolean => {
   return false;
 };
 
-/** What "Pay balance with Synchrony" shows: the balance, each plan's fee on it, and why it is blocked if it is. */
+/** What "Verify financing" shows: the balance, the customer's choice, each plan's figures for each option, and why it is blocked if it is. */
 financialsRouter.get("/financing-fees/options", asyncHandler(async (req, res) => {
   const estimateId = typeof req.query.estimateId === "string" ? req.query.estimateId : "";
   if (!estimateId) { res.status(400).json({ error: "estimateId is required." }); return; }
@@ -397,18 +397,41 @@ financialsRouter.get("/financing-fees/options", asyncHandler(async (req, res) =>
   }
 }));
 
-/** "Add the financing fee" — Plan NNN on this invoice's balance after the deposit. */
+/**
+ * "Verify financing" (Kyle, 2026-11-28; it was "Add the financing fee") — the option, the plan and
+ * Synchrony's approval number, in one step. The approval number is REQUIRED and capped like the
+ * authorization number; the option is one of the two the customer is offered. services/financingFee.ts
+ * verifyFinancing holds every rule (the deposit must be in for "with deposit"; "no deposit" switches
+ * "Deposit required" off).
+ */
 financialsRouter.post("/financing-fees", asyncHandler(async (req, res) => {
-  const body = z.object({ estimateId: z.string().min(1), planNumber: z.string().trim().min(1).max(12) }).parse(req.body ?? {});
+  const body = z.object({
+    estimateId: z.string().min(1),
+    planNumber: z.string().trim().min(1).max(12),
+    option: z.enum(["with_deposit", "no_deposit"]),
+    approvalNumber: z.string().trim().min(1, "Type Synchrony's approval number to verify the financing.").max(FINANCING_AUTH_MAX, `Keep the approval number under ${FINANCING_AUTH_MAX} characters.`),
+  }).parse(req.body ?? {});
   try {
-    res.status(201).json(await applyFinancingFee(prisma, body.estimateId, body.planNumber));
+    res.status(201).json(await verifyFinancing(prisma, body.estimateId, { planNumber: body.planNumber, option: body.option, approvalNumber: body.approvalNumber }));
   } catch (err) {
     if (sendFeeError(res, err)) return;
     throw err;
   }
 }));
 
-/** "Remove financing fee" — reason required; refused once a Synchrony payment is recorded against it. */
+/** "Clear the customer's choice" — the office's way out of a choice (refused once the financing is verified). */
+financialsRouter.post("/financing-choice/clear", asyncHandler(async (req, res) => {
+  const body = z.object({ estimateId: z.string().min(1) }).parse(req.body ?? {});
+  try {
+    await clearFinancingChoice(prisma, body.estimateId);
+    res.json({ ok: true });
+  } catch (err) {
+    if (sendFeeError(res, err)) return;
+    throw err;
+  }
+}));
+
+/** "Remove verification" — reason required; refused once a Synchrony payment is recorded against it. */
 financialsRouter.post("/financing-fees/:id/remove", asyncHandler(async (req, res) => {
   const body = z.object({ reason: z.string().max(FEE_REMOVE_REASON_MAX).optional() }).parse(req.body ?? {});
   try {
@@ -552,7 +575,7 @@ async function yearLedger(year: number): Promise<YearLedger> {
     // The live financing fees applied this year (services/financingFee.ts) — revenue in the month applied, below.
     prisma.financingFee.findMany({
       where: { removedAt: null, appliedAt: { gte: from, lt: to } },
-      select: { id: true, estimateId: true, planNumber: true, feeCents: true, appliedAt: true },
+      select: { id: true, estimateId: true, planNumber: true, feeCents: true, depositDiscountCents: true, appliedAt: true },
       orderBy: { appliedAt: "desc" },
     }).then((rows) => {
       // ONE LIVE FEE PER INVOICE — the NEWEST, exactly as activeFinancingFeeFor / activeFinancingFeesByRoot
@@ -618,7 +641,17 @@ async function yearLedger(year: number): Promise<YearLedger> {
         customer: root.account.name,
         estimateId: root.id,
         date: f.appliedAt,
-      }];
+      }, ...(f.depositDiscountCents > 0
+        // The 3% the deposit earned (Kyle, 2026-11-28) comes off the same invoice's revenue, as its own negative line.
+        ? [{
+          month: f.appliedAt.getMonth(),
+          amount: -f.depositDiscountCents / 100,
+          number: `${root.number} deposit discount (3%)`,
+          customer: root.account.name,
+          estimateId: root.id,
+          date: f.appliedAt,
+        }]
+        : [])];
     })],
     collected: [
       // Gross, in the month paid — a partly refunded row stays gross here; its refund is the

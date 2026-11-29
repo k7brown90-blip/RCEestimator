@@ -160,6 +160,14 @@ export async function voidPayment(
     return { row: after, bankLinesReopened: reopened.count };
   });
 
+  // THE 3% GOES WITH THE DEPOSIT (Kyle, 2026-11-28): if this void took the deposit out from under a
+  // "with deposit" financing that Synchrony has not paid yet, the discount it earned is taken off the
+  // fee record. After the commit, never throwing into the void (financingFee.ts says why).
+  if (est && payment.payer !== "warranty" && payment.method !== "synchrony") {
+    const { reconcileDepositDiscount } = await import("./financingFee");
+    await reconcileDepositDiscount(prisma, est.id);
+  }
+
   logSystemEvent(
     "warn",
     "financials",

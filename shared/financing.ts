@@ -299,3 +299,120 @@ export function buildQuoteFinancing(
   }
   return { plans: active.map(planView), bySelection };
 }
+
+// ─── The financing CHOICE: with the deposit (3% off) or with no deposit (Kyle, 2026-11-28) ─────
+//
+// Kyle, 2026-11-28: "I want to try and get a deposit and will give a 3% discount for those who do. If
+// they can't there is no discunt and they get full price." / "We are calculating in the financing fee
+// so the 3% negates some of that fee." Two options, worked here beside the existing formulas and
+// never in place of them (the deposit path's fee above is byte-identical):
+//
+//   with_deposit  deposit = a third (depositCentsOf); balance = total - deposit; fee = half the plan
+//                 rate x the balance (financingFeeCents, as above); discount = 3% of the TOTAL (after
+//                 military / senior / custom discounts - the billed documents); financed = balance +
+//                 fee - discount.
+//   no_deposit    no deposit, no discount: balance = total; fee = half the plan rate x the whole
+//                 balance; financed = total + fee.
+//
+// The 3% is part of financing, not an estimate discount: it is frozen on the fee record at
+// verification (services/financingFee.ts) and never counts as collected money.
+
+export type FinancingChoiceOption = "with_deposit" | "no_deposit";
+
+export const FINANCING_CHOICE_OPTIONS: readonly FinancingChoiceOption[] = ["with_deposit", "no_deposit"];
+
+/** The deposit discount, as a percent of the job total. Kyle, 2026-11-28. */
+export const DEPOSIT_DISCOUNT_PCT = 3;
+
+/** 3% of the job total, to the cent, half up. */
+export function depositDiscountCents(totalCents: number): number {
+  return divRound(totalCents * scaled(DEPOSIT_DISCOUNT_PCT), PCT_SCALE * 100);
+}
+
+/** The finished figures of one option on one plan, in integer cents. Internal to the server and tests. */
+export interface FinancingChoiceCalc {
+  option: FinancingChoiceOption;
+  /** What is paid up front: a third for with_deposit, 0 for no_deposit. */
+  depositCents: number;
+  /** What the fee is worked on: the total after the deposit, or the whole total. */
+  balanceCents: number;
+  /** Half the plan rate x the balance (Decision 7) - Red Cedar's internal cost split, never shown to a customer. */
+  feeCents: number;
+  /** The 3%: 0 for no_deposit. */
+  discountCents: number;
+  /** balance + fee - discount - what Synchrony is asked to release. */
+  financedCents: number;
+  monthlyDollars: number;
+}
+
+/**
+ * ONE option, worked from a billed total and the balance the fee is worked on. `billedCents` is the
+ * job total the 3% is taken of; `balanceCents` is what remains to be financed before the fee (the
+ * total after the deposit for with_deposit - or what is left owing when the office verifies).
+ */
+export function financedForChoice(
+  plan: Pick<FinancingPlan, "type" | "months" | "paymentFactorPct" | "discountRatePct">,
+  option: FinancingChoiceOption,
+  billedCents: number,
+  balanceCents: number,
+): Pick<FinancingChoiceCalc, "feeCents" | "discountCents" | "financedCents" | "monthlyDollars"> {
+  const feeCents = financingFeeCents(balanceCents, plan.discountRatePct);
+  const discountCents = option === "with_deposit" ? depositDiscountCents(billedCents) : 0;
+  const financedCents = balanceCents + feeCents - discountCents;
+  return { feeCents, discountCents, financedCents, monthlyDollars: monthlyPaymentDollars(plan, financedCents) };
+}
+
+export function calculateFinancingChoice(plan: FinancingPlan, totalCents: number, option: FinancingChoiceOption): FinancingChoiceCalc {
+  const depositCents = option === "with_deposit" ? depositCentsOf(totalCents) : 0;
+  const balanceCents = totalCents - depositCents;
+  return { option, depositCents, balanceCents, ...financedForChoice(plan, option, totalCents, balanceCents) };
+}
+
+/**
+ * What the customer's choice page prints for ONE plan: no rate, no fee, no split - the deposit, the
+ * 3% off, what is financed and the monthly payment of each option. The fee is inside `financed` (it
+ * is how the plan is paid for) and never named; the 3% is framed as what the deposit earns.
+ */
+export interface FinancingChoiceFigures {
+  planNumber: string;
+  withDeposit: { deposit: number; discount: number; financed: number; monthly: number };
+  noDeposit: { financed: number; monthly: number };
+}
+
+export function financingChoiceFigures(plan: FinancingPlan, totalCents: number): FinancingChoiceFigures {
+  const a = calculateFinancingChoice(plan, totalCents, "with_deposit");
+  const b = calculateFinancingChoice(plan, totalCents, "no_deposit");
+  return {
+    planNumber: plan.planNumber,
+    withDeposit: { deposit: toDollars(a.depositCents), discount: toDollars(a.discountCents), financed: toDollars(a.financedCents), monthly: a.monthlyDollars },
+    noDeposit: { financed: toDollars(b.financedCents), monthly: b.monthlyDollars },
+  };
+}
+
+/** What rides on the customer page: the choice figures per selection key, in plan order. */
+export interface QuoteFinancingChoices {
+  bySelection: Record<string, { offers: FinancingChoiceFigures[] }>;
+}
+
+/**
+ * The choice figures for every priced selection - the same shape and the same rules as
+ * buildQuoteFinancing (inactive plans skipped, a home-warranty claim comes off first, nothing owed is
+ * absent). Null when no plan is active.
+ */
+export function buildQuoteFinancingChoices(
+  plans: readonly FinancingPlan[],
+  totalsByKey: Readonly<Record<string, number>>,
+  coveredDollars = 0,
+): QuoteFinancingChoices | null {
+  const active = orderedPlans(plans.filter((p) => p.active));
+  if (active.length === 0) return null;
+  const bySelection: QuoteFinancingChoices["bySelection"] = {};
+  for (const [key, total] of Object.entries(totalsByKey)) {
+    const gross = dollarsToCents(total);
+    const coveredCents = Math.min(Math.max(0, dollarsToCents(coveredDollars)), gross);
+    const cents = gross - coveredCents;
+    if (!Number.isFinite(cents) || cents <= 0) continue;
+    bySelection[key] = { offers: active.map((p) => financingChoiceFigures(p, cents)) };
+  }
+  return { bySelection };
+}

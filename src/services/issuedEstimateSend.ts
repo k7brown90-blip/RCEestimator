@@ -57,13 +57,13 @@ import { renderEstimatePdf } from "./issuedEstimatePdf";
 import { loadPdfFinancing } from "./issuedEstimatePdfFinancing";
 import { getCompanyProfile } from "./companyProfile";
 import { buildQuoteFinancing } from "../../shared/financing";
-import { financingDepositLine } from "../../shared/financingDisplay";
 import { quotedRangeText } from "../../shared/quoteMoney";
 import { quotedRangesForIssued, type QuotedRangeRow } from "./quoteMoney";
 import { getActiveFinancingPlans, plansFromSnapshot } from "./financingSettings";
 import { billedTotalOf, parseWarrantyJson, paymentSummary, stripeConfigured, warrantyCoverageOf, type PaymentSummary } from "./stripePayments";
-import { discountRows, financingFeeRow, invoiceDocumentRows } from "./paymentReceipts";
+import { depositDiscountRow, discountRows, invoiceDocumentRows } from "./paymentReceipts";
 import { FINANCING_IN_PROGRESS, financingInProgress } from "./financingFee";
+import { financedBalanceLabel } from "../../shared/financingDisplay";
 import { FINAL_BILL_TERMS } from "./paymentTerms";
 import { warrantyEmailLine } from "./warrantyNotice";
 import { isOfficeAcceptance } from "../../shared/acceptance";
@@ -194,6 +194,23 @@ export function estimateLink(token: string): string {
 }
 
 /**
+ * WHERE A "Finance this project" / "Apply for financing" EMAIL BUTTON GOES (Kyle, 2026-11-28, Tier 2): the
+ * customer's own estimate page at #finance - but ONLY when that page will actually render the choice panel
+ * (a root estimate with frozen active plans and options; mirrors issuedEstimateRender's financingChoices).
+ * Otherwise (a change order, an estimate issued before plans were frozen) it keeps Synchrony's address, so
+ * the customer is never left on a page with no way to apply.
+ */
+export function financingButtonUrl(
+  est: { token: string; changeOrderForId: string | null; financingPlansJson: string | null; options?: unknown[] },
+  profile: { financingUrl: string },
+): string {
+  const offersChoice = !est.changeOrderForId
+    && (est.options?.length ?? 0) > 0
+    && (plansFromSnapshot(est.financingPlansJson)?.some((p) => p.active) ?? false);
+  return offersChoice ? `${estimateLink(est.token)}#finance` : profile.financingUrl;
+}
+
+/**
  * Email one estimate to its customer. Operator action only.
  *
  * Refuses rather than guesses when there is no address — an estimate with no customer email is a
@@ -203,8 +220,11 @@ export function estimateLink(token: string): string {
  * The appendix printed under the invoice PDF - null for an ordinary one-document invoice.
  * The appendix prints for a multi-document invoice, or whenever a financing fee is on it
  * (plan Detail B item J: the single-document gate "must widen for a fee line to show"): the
- * balance carries the fee, and the PDF must name it as its own line or its figures do not add
- * up (review finding, 2026-10-09). The same rule as app.ts invoiceAppendixFor and estimatePage.ts.
+ * balance carries the fee, so the appendix still prints on a one-document invoice. The COMPANY
+ * copy names the fee as its own line; the customer's copy reads the balance as "Amount financed
+ * through Synchrony" with the fee inside it - no fee line, no fee amount (Kyle, 2026-11-28, "Remove
+ * from customer view"). `locked` and `drifted` ride along so the PDF knows when that wording applies.
+ * The same rule as app.ts invoiceAppendixFor and estimatePage.ts.
  */
 export function invoiceAppendixOf(summary: PaymentSummary) {
   return summary.documents.length > 1 || summary.financingFee
@@ -214,7 +234,7 @@ export function invoiceAppendixOf(summary: PaymentSummary) {
       billedTotal: summary.billedTotal,
       totalPaid: summary.totalPaid,
       balance: summary.balance,
-      financingFee: summary.financingFee ? { planNumber: summary.financingFee.planNumber, fee: summary.financingFee.fee } : null,
+      financingFee: summary.financingFee ? { planNumber: summary.financingFee.planNumber, fee: summary.financingFee.fee, depositDiscount: summary.financingFee.depositDiscount, locked: summary.financingFee.locked, drifted: summary.financingFee.drifted } : null,
     }
     : null;
 }
@@ -317,8 +337,8 @@ export async function renderInvoicePdf(
   nothing itemized (Miranda Greer, 2026-10-25), and how ACAR's send had no recipient choice.
 
   Now there is ONE invoice email, and this is it: the itemized invoice PDF attached ALWAYS, the amount
-  due and the paid-to-date, the pay link (not while a financing fee is on and unpaid - the fee is its
-  own line then, the card path stays closed), "due upon receipt of this invoice", and any photos the
+  due and the paid-to-date, the pay link (not while a financing fee is on and unpaid - the balance reads
+  as the amount financed then, the card path stays closed), "due upon receipt of this invoice", and any photos the
   operator ticked. It is sent from the one "Email the customer" panel (POST /customer-emails), by the
   field's "email the bill" door, and by the daily reminder sweep.
 
@@ -427,16 +447,16 @@ export async function sendInvoiceEmail(
     : "";
   const isChangeOrder = Boolean(est.changeOrderForId);
   // The statement (Kyle, 2026-10-27, one invoice email): what the invoice is made of, the total, the
-  // financing fee as its own line, paid to date and the balance due - always, not only for a
+  // amount financed (never a fee line, Kyle 2026-11-28), paid to date and the balance due - always, not only for a
   // multi-document invoice, because this email now stands in for the retired separate bill.
   const rolledUp = `<table style="width:100%;font-size:14px;border-collapse:collapse;margin:8px 0;">
         ${invoiceDocumentRows(summary)}
         <tr style="border-top:2px solid #1a5c2e;"><td style="padding:6px 0;font-weight:600;">${summary.warrantyCovered > 0 ? "Your total" : "Invoice total"}</td>
           <td style="text-align:right;font-weight:700;">$${summary.billedTotal.toFixed(2)}</td></tr>
-        ${financingFeeRow(summary)}
+        ${depositDiscountRow(summary)}
         ${discountRows(summary)}
         ${summary.totalPaid > 0 ? `<tr><td style="padding:4px 0;color:#666;">Paid to date</td><td style="text-align:right;">$${summary.totalPaid.toFixed(2)}</td></tr>` : ""}
-        <tr><td style="padding:4px 0;font-weight:600;">${summary.paidInFull ? "Balance" : "Balance due"}</td><td style="text-align:right;font-weight:700;">${summary.paidInFull ? "PAID IN FULL" : `$${summary.balance.toFixed(2)}`}</td></tr>
+        <tr><td style="padding:4px 0;font-weight:600;">${summary.paidInFull ? "Balance" : escapeHtml(financedBalanceLabel(summary.financingFee) ?? "Balance due")}</td><td style="text-align:right;font-weight:700;">${summary.paidInFull ? "PAID IN FULL" : `$${summary.balance.toFixed(2)}`}</td></tr>
       </table>`;
 
   const firstName = est.customerName.trim().split(/\s+/)[0] || est.customerName;
@@ -446,12 +466,18 @@ export async function sendInvoiceEmail(
   // in a day. Only rendered while Stripe is configured on the service. The
   // ROOT invoice's link (2026-09-20) — one pay link for the whole job. Not while
   // a financing fee is applied and not yet paid (2026-10-09, services/financingFee.ts
-  // financingInProgress): the card path is closed then, and the fee is shown as its own line
-  // instead. A locked (paid) fee leaves the link open for whatever is still owed.
+  // financingInProgress): the card path is closed then, and the balance reads as the amount financed
+  // instead (no fee line - Kyle, 2026-11-28, "Remove from customer view"). A locked (paid) fee leaves the link open for whatever is still owed.
   // Nothing to pay on a paid-in-full invoice either (the pay page would have nothing to charge).
   const payUrl = stripeConfigured() && !financing && !summary.paidInFull ? summary.payUrl : null;
+  // The "financed" sentence applies only while the balance is still what Synchrony approved - the same
+  // test as the balance row (financedBalanceLabel is null for a locked or DRIFTED fee, Kyle 2026-11-28).
+  // A drifted balance (a deposit voided, a change order added after verification) gets a neutral
+  // sentence: no "financed" claim, no fee, and no instruction to release funds that were not approved.
   const financingNote = financing
-    ? `<p style="font-size:14px;color:#555;">This balance is being paid through your Synchrony financing: $${summary.balance.toFixed(2)} including the financing fee. To pay it, release the funds with Synchrony. As soon as Synchrony confirms the release, we will send your paid-in-full receipt.</p>`
+    ? (financedBalanceLabel(summary.financingFee) !== null
+      ? `<p style="font-size:14px;color:#555;">$${summary.balance.toFixed(2)} is being financed through your Synchrony plan. To pay it, release the funds with Synchrony. As soon as Synchrony confirms the release, we will send your paid-in-full receipt.</p>`
+      : `<p style="font-size:14px;color:#555;">The balance on this invoice has changed since it was last reviewed with you. We will be in touch to confirm how the remaining $${summary.balance.toFixed(2)} is paid.</p>`)
     : "";
   // Due upon receipt (Kyle, 2026-10-08, services/paymentTerms.ts): this email IS the final invoice, so it says so.
   const termsLine = summary.paidInFull
@@ -630,14 +656,15 @@ async function emailTotalText(
  * disclosure text is printed. Each plan line is exactly "Plan <planNumber> · $X/mo" (Kyle,
  * 2026-10-10, "With plan id"): no description, no APR, no months - those appear only on the PDF. No plan offering a payment (or nothing owed) = the button alone.
  *
- * ONE deposit sentence under the block (Kyle, 2026-11-27: "when someone chooses financing it needs
- * to be clear they pay a deposit still"): "Financing covers the balance. The one-third deposit of $X
- * is still paid up front, before we schedule." $X is the deposit on the SAME buildQuoteFinancing
- * result; a price range (or no plan offering a payment) has no amount, so it is worded without one.
- * It is a statement of the deposit, never a credit term.
+ * WHERE THE BUTTON GOES (Kyle, 2026-11-28, Tier 2): to the customer's OWN estimate page, #finance -
+ * the financing choice ("Pay 1/3 Deposit — Save 3%" or "No Deposit — Finance Full Balance"), not
+ * straight to Synchrony. The email itself carries no 3% and no deposit sentence: the normal flow stays
+ * separate from financing ("does not imply a 3% savings with a deposit we require for non financing
+ * jobs"). A change order has no choice (financing is on the root), so its link is still Synchrony's.
  */
 async function financingBlockHtml(
-  est: { total: number; financingPlansJson: string | null; warrantyJson: string | null; depositRequired: boolean; changeOrderForId: string | null },
+  est: { total: number; financingPlansJson: string | null; warrantyJson: string | null },
+  /** Where "Finance this project" opens: the estimate page's #finance, or Synchrony's address for a change order. */
   financingUrl: string,
   /**
    * An unsigned one-or-the-other estimate (Kyle, 2026-11-18, "Price range"): `est.total` adds every
@@ -664,8 +691,6 @@ async function financingBlockHtml(
         })
         .join("")
     : "";
-  // Decision 8 (financingFee.ts): there is no no-deposit financing, so a customer who finances pays the one-third deposit even where "Deposit required" is unticked (the office ticks it before the fee can go on). Only a change order, whose deposit belongs to its root, carries no sentence.
-  const depositLine = !est.changeOrderForId ? financingDepositLine(offers[0]?.deposit ?? null) : null;
   return `
     <p style="margin:24px 0;">
       <a href="${escapeHtml(financingUrl)}"
@@ -674,8 +699,7 @@ async function financingBlockHtml(
         Finance this project
       </a>
     </p>
-    ${lines ? `<p style="font-size:15px;font-weight:600;margin:16px 0 4px;">Monthly payments with financing</p>${lines}` : ""}
-    ${depositLine ? `<p style="font-size:14px;margin:8px 0 16px;">${escapeHtml(depositLine)}</p>` : ""}`;
+    ${lines ? `<p style="font-size:15px;font-weight:600;margin:16px 0 4px;">Monthly payments with financing</p>${lines}` : ""}`;
 }
 
 export type SendEstimateEmailOptions = {
@@ -1007,7 +1031,7 @@ async function sendClaimedEstimateEmail(
     </p>
     <p style="font-size:13px;color:#666;">Estimate ${escapeHtml(est.number)}${est.revision > 1 ? ` (revision ${est.revision})` : ""}
     &middot; Total ${totalText.text} &middot; Valid ${est.validDays} days.</p>
-    ${includeFinancing ? await financingBlockHtml(est, profile.financingUrl, totalText.ranged) : ""}
+    ${includeFinancing ? await financingBlockHtml(est, financingButtonUrl(est, profile), totalText.ranged) : ""}
     <p style="font-size:13px;color:#666;">If the "View &amp; accept your estimate" button does not work, copy this link into your browser:<br>
     <span style="word-break:break-all;">${escapeHtml(link)}</span></p>
     <p style="font-size:14px;">Thank you,<br>Red Cedar Electric LLC</p>`;

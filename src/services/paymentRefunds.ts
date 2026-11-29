@@ -287,6 +287,14 @@ async function applyRefunds(
 
   if (!result.changed) return { applied: "unchanged", paymentId: payment.id, refundedAmount: result.refundedAmount };
 
+  // THE 3% GOES WITH THE DEPOSIT (Kyle, 2026-11-28): a refund of the deposit takes the discount it earned off
+  // a "with deposit" financing that Synchrony has not paid yet - the same rule as voiding the payment
+  // (services/financingFee.ts reconcileDepositDiscount, which never throws into this).
+  if (result.estimateId && !result.reversed) {
+    const { reconcileDepositDiscount } = await import("./financingFee");
+    await reconcileDepositDiscount(prisma, result.estimateId);
+  }
+
   const est = result.estimateId
     ? await prisma.issuedEstimate.findUnique({ where: { id: result.estimateId }, select: { number: true } })
     : null;

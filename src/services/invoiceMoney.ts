@@ -13,7 +13,7 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { INVOICE_DOC_SELECT, LIVE_SIGNED_CHANGE_ORDER, rollupInvoice, type InvoiceDocRow, type InvoiceGroup } from "./invoiceGroup";
 import { splitPaidByPayer } from "./stripePayments";
-import { activeFinancingFeesByRoot, type FinancingFeeView } from "./financingFee";
+import { activeFinancingFeesByRoot, netFeeOf, type FinancingFeeView } from "./financingFee";
 
 const round2 = (n: number): number => Math.round(n * 100) / 100;
 
@@ -85,7 +85,7 @@ export function invoiceMoneyOf(root: InvoiceDocRow, inputs: InvoiceMoneyInputs):
   const group = rollupInvoice(root, inputs.changeOrdersByRoot.get(root.id) ?? []);
   const split = splitPaidByPayer(inputs.paymentsByRoot.get(root.id) ?? []);
   const financingFee = inputs.feesByRoot.get(root.id) ?? null;
-  const owed = round2(group.billedTotal + (financingFee?.fee ?? 0));
+  const owed = round2(group.billedTotal + (financingFee ? netFeeOf(financingFee) : 0));
   const totalPaid = split.customerPaid;
   const lastPaidAt = split.customer.reduce<Date | null>((latest, r) => (r.paidAt && (!latest || r.paidAt > latest) ? r.paidAt : latest), null);
   const paymentStatus = invoicePaymentStatus({ totalPaid, owed, depositRequired: group.depositRequired, depositDue: group.depositDue });

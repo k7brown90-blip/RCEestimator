@@ -303,7 +303,7 @@ describe("payment.received", () => {
     });
     draftIds.push(draft.id);
     await request(app).post("/financials/payments").send({ amount: 141.67, method: "cash", kind: "deposit", estimateId: est.id, customerId }).expect(201);
-    const fee = await request(app).post("/financials/financing-fees").send({ estimateId: est.id, planNumber: plan.planNumber });
+    const fee = await request(app).post("/financials/financing-fees").send({ estimateId: est.id, planNumber: plan.planNumber, option: "no_deposit", approvalNumber: "SYN-APPR-1" });
     expect(fee.status, JSON.stringify(fee.body)).toBe(201);
     const owed = round2(283.33 + (fee.body.fee as number));
     const res = await request(app).post("/financials/payments").send({ amount: owed, method: "synchrony", estimateId: est.id, planNumber: plan.planNumber, authNumber: "AUTH-1" });

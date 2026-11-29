@@ -20,12 +20,15 @@ import type { PrismaClient } from "@prisma/client";
 import { EXCLUDE_TEST_CUSTOMER } from "./accountSpine";
 import { signedRootForJob } from "./invoiceGroup";
 import { paymentSummary } from "./stripePayments";
+import { financingStatusFor, type FinancingStatusView } from "./financingFee";
 
 export interface SignedDepositState {
   /** A live signed ROOT invoice exists for this job. */
   hasSignedRoot: boolean;
   /** The root invoice's number, or null with no signed root. */
   estimateNumber: string | null;
+  /** The root invoice's id, or null with no signed root (the row reads its financing status from it). */
+  rootId: string | null;
   /**
    * paymentSummary's depositSatisfied on the root. FALSE when there is no signed root at all - the
    * list skips those (nothing was signed, nothing is owed); the Calendar rail reads
@@ -39,9 +42,9 @@ export interface SignedDepositState {
 export async function signedDepositState(prisma: PrismaClient, visitId: string): Promise<SignedDepositState> {
   // The ROOT invoice (2026-09-20) - its summary already rolls the change orders in.
   const root = await signedRootForJob(prisma, visitId);
-  if (!root) return { hasSignedRoot: false, estimateNumber: null, depositSatisfied: false };
+  if (!root) return { hasSignedRoot: false, estimateNumber: null, rootId: null, depositSatisfied: false };
   const summary = await paymentSummary(prisma, root.id, "https://unused.invalid");
-  return { hasSignedRoot: true, estimateNumber: root.number, depositSatisfied: Boolean(summary?.depositSatisfied) };
+  return { hasSignedRoot: true, estimateNumber: root.number, rootId: root.id, depositSatisfied: Boolean(summary?.depositSatisfied) };
 }
 
 /** One row of the Signed - awaiting deposit list. `visitId` is the id the job drawer opens with. */
@@ -54,6 +57,11 @@ export interface AwaitingDepositRow {
   jobType: string | null;
   purpose: string | null;
   estimateNumber: string;
+  /**
+   * The customer's financing choice, or the office's verification of it (Kyle, 2026-11-28, Tier 4):
+   * "Financing chosen — no deposit — Plan 965 — not verified". Null when they chose nothing.
+   */
+  financing: FinancingStatusView | null;
 }
 
 /**
@@ -93,6 +101,7 @@ export async function listAwaitingDeposit(prisma: PrismaClient): Promise<Awaitin
       jobType: v.jobType,
       purpose: v.purpose,
       estimateNumber: state.estimateNumber as string,
+      financing: state.rootId ? await financingStatusFor(prisma, state.rootId) : null,
     });
   }
   return rows;

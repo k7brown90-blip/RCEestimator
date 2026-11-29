@@ -88,6 +88,7 @@ const cleanup = async () => {
   await prisma.payment.deleteMany({ where: { OR: [{ estimateId: { in: estIds } }, { note: { startsWith: `${MARK} ` } }] } });
   await prisma.financingFee.deleteMany({ where: { estimateId: { in: estIds } } });
   await prisma.issuedEstimateEvent.deleteMany({ where: { estimateId: { in: estIds } } });
+  await prisma.issuedEstimate.updateMany({ where: { id: { in: estIds } }, data: { supersedesId: null, changeOrderForId: null } });
   await prisma.issuedEstimate.deleteMany({ where: { id: { in: estIds } } });
   await prisma.priceBookDraftEstimate.deleteMany({ where: { title: `${MARK} draft` } });
   await prisma.priceBookSupplier.deleteMany({ where: { id: `${MARK}-SUP` } });
@@ -138,7 +139,10 @@ async function issue(suffix: string, opts: { visitId?: string | null; signedChan
 
 const summaryOf = (id: string) => paymentSummary(prisma, id, ORIGIN);
 const record = (body: Record<string, unknown>) => request(app).post("/financials/payments").send(body);
-const addFee = (estimateId: string, planNumber: string) => request(app).post("/financials/financing-fees").send({ estimateId, planNumber });
+// "Verify financing" (Kyle, 2026-11-28; it was "Add the financing fee"): the option, the plan and Synchrony's approval number.
+// "no_deposit" on a deposit that is already in leaves every figure here exactly as it was (the fee on the balance after
+// the deposit, no 3%); the with-deposit 3% is pinned in tests/financingTiers.test.ts.
+const addFee = (estimateId: string, planNumber: string) => request(app).post("/financials/financing-fees").send({ estimateId, planNumber, option: "no_deposit", approvalNumber: "SYN-APPR-1" });
 const voidIt = (id: string, reason: string) => request(app).post(`/financials/payments/${id}/void`).send({ reason });
 const depositOn = (estimateId: string) => record({ amount: 141.67, method: "check", kind: "deposit", estimateId, customerId, checkNumber: "1001", paidAt: `${LEDGER_YEAR}-05-01T12:00:00.000Z` });
 const recordSynchrony = (estimateId: string, amount: number, planNumber: string, auth = "SYN-1") =>
@@ -161,8 +165,8 @@ async function financed(estimateId: string) {
   return { plan, depositId: dep.body.id as string, feeId: applied.body.id as string, fee, owed: round2(283.33 + fee) };
 }
 
-const pdfOf = (estimateId: string) =>
-  request(app).get(`/issued-estimates/${estimateId}/pdf?audience=customer`).buffer(true).parse((res, cb) => {
+const pdfOf = (estimateId: string, audience: "customer" | "company" = "customer") =>
+  request(app).get(`/issued-estimates/${estimateId}/pdf?audience=${audience}`).buffer(true).parse((res, cb) => {
     const chunks: Buffer[] = [];
     res.on("data", (c: Buffer) => chunks.push(c));
     res.on("end", () => cb(null, Buffer.concat(chunks)));
@@ -285,8 +289,9 @@ describe("recording the Synchrony payment", () => {
     expect(drifted.financingFee!.feeBase).toBe(283.33);
     const refused = await recordSynchrony(est.id, round2(owed - 10), plan.planNumber);
     expect(refused.status).toBe(409);
-    expect(refused.body.error).toMatch(/balance changed since the financing fee was added/);
-    expect(refused.body.error).toMatch(/Remove the financing fee/);
+    // Reworded 2026-11-28 with the one tool: "Verify financing" / "Remove verification" (it was "add the fee" / "remove the fee").
+    expect(refused.body.error).toMatch(/balance changed since the financing was verified/);
+    expect(refused.body.error).toMatch(/Remove the verification/);
     expect(await prisma.payment.count({ where: { estimateId: est.id, method: "synchrony" } })).toBe(0);
   });
 });
@@ -350,7 +355,7 @@ describe("while financing is in progress and the deposit is not in", () => {
 // ─── 7. The PDF names the fee ────────────────────────────────────────────────────────────────
 
 describe("the signed invoice PDF", () => {
-  it("prints the financing fee as its own line and a balance that adds up — on a one-document invoice too", async () => {
+  it("prints the balance as the amount financed, with no fee line — on a one-document invoice too", async () => {
     const est = await issue("6");
     const { plan, fee, owed } = await financed(est.id);
     const pdf = await pdfOf(est.id);
@@ -359,14 +364,178 @@ describe("the signed invoice PDF", () => {
     const text = pdfText(pdf.body as Buffer);
     expect(text).toContain(`Invoice ${est.number}`);
     expect(text).toContain("what is owed");
-    expect(text).toContain(`Financing fee`);
+    // Kyle, 2026-11-28, "Remove from customer view": no fee line and no fee amount; the balance row
+    // reads as the amount financed (pdfText may drop spaces, so the check is on the words).
+    expect(text).not.toMatch(/Financing\s*fee/i);
     expect(text).toContain(`Plan ${plan.planNumber}`);
-    expect(text).toContain(fee.toFixed(2));
-    expect(text).toContain("Balance due");
+    expect(text).toMatch(/Amount\s*financed\s*through\s*Synchrony/);
+    expect(text).not.toContain("Balance due");
     expect(text).toContain(owed.toFixed(2));
     // No rate on the customer's document.
     expect(text).not.toMatch(/discountRate/);
   });
+});
+
+// ─── 7b. No "Financing fee" on any customer surface ──────────────────────────────────────────
+
+describe("the customer never sees a financing fee line (Kyle, 2026-11-28, \"Remove from customer view\")", () => {
+  it("the signed page's invoice block, the invoice email and the PDF carry the amount financed, not a fee", async () => {
+    const est = await issue("7b");
+    const { plan, fee, owed } = await financed(est.id);
+    const label = `Amount financed through Synchrony — Plan ${plan.planNumber}`;
+
+    // The signed page's invoice block.
+    const page = await request(app).get(`/e/${est.token}`);
+    expect(page.status).toBe(200);
+    expect(page.text).not.toMatch(/financing fee/i);
+    expect(page.text).toContain(label);
+    expect(page.text).toContain(`$${owed.toFixed(2)}`);
+
+    // The invoice email table and its Synchrony sentence.
+    emailMock.sendBrandedEmail.mockClear();
+    expect((await sendInvoiceEmail(prisma, est.id, { sentBy: "test" })).ok).toBe(true);
+    const html = emailMock.sendBrandedEmail.mock.calls[0][0].bodyHtml as string;
+    expect(html).not.toMatch(/financing fee/i);
+    expect(html).not.toContain(`$${fee.toFixed(2)}`);
+    expect(html).toContain(label);
+    expect(html).toContain(`$${owed.toFixed(2)}`);
+
+    // The PDF.
+    const pdf = await pdfOf(est.id);
+    const text = pdfText(pdf.body as Buffer);
+    expect(text).not.toMatch(/financing\s*fee/i);
+    expect(text).toContain("Amount financed through Synchrony");
+    expect(text).toContain(owed.toFixed(2));
+  });
+});
+
+// ─── 7c. The "amount financed" wording only while the balance is what Synchrony approved ────
+//
+// Kyle, 2026-11-28, "Remove from customer view": the customer's balance row reads "Amount financed
+// through Synchrony - Plan N" while a fee is on and unpaid. That is true only while the balance still
+// equals the balance the fee was verified on (financingFee.ts feeBaseDrifted, the ONE test). After a
+// deposit is voided or a change order joins the invoice the balance is money Synchrony never approved:
+// every customer surface goes back to the ordinary label and says nothing about financing. The office
+// copy of the PDF keeps the fee as its own line.
+
+describe("the customer's 'amount financed' wording follows the fee's base", () => {
+  /** The three customer surfaces for one estimate: the signed page, the invoice email and the customer PDF. */
+  async function customerSurfaces(est: { id: string; token: string }) {
+    const page = (await request(app).get(`/e/${est.token}`)).text;
+    emailMock.sendBrandedEmail.mockClear();
+    expect((await sendInvoiceEmail(prisma, est.id, { sentBy: "test" })).ok).toBe(true);
+    const email = emailMock.sendBrandedEmail.mock.calls[0][0].bodyHtml as string;
+    const pdf = pdfText((await pdfOf(est.id, "customer")).body as Buffer);
+    return { page, email, pdf };
+  }
+
+  /** A with-deposit verification: deposit in first, then the fee with the 3% worked on the balance after it. */
+  async function verifiedWithDeposit(estimateId: string) {
+    const plan = await firstPlan();
+    const dep = await depositOn(estimateId);
+    expect(dep.status).toBe(201);
+    const applied = await request(app).post("/financials/financing-fees").send({ estimateId, planNumber: plan.planNumber, option: "with_deposit", approvalNumber: "SYN-APPR-1" });
+    expect(applied.status).toBe(201);
+    return { plan, depositId: dep.body.id as string, feeId: applied.body.id as string };
+  }
+
+  const expectOrdinary = (s: { page: string; email: string; pdf: string }, plan: string) => {
+    const label = `Amount financed through Synchrony — Plan ${plan}`;
+    // Signed page: the ordinary "Balance" row, no financed claim.
+    expect(s.page).not.toContain(label);
+    expect(s.page).toMatch(/font-weight:600;">Balance<\/td>/);
+    expect(s.page).not.toMatch(/financing fee/i);
+    // Invoice email: the ordinary "Balance due" row and a neutral sentence - no "financed", no "fee", no release instruction.
+    expect(s.email).not.toContain(label);
+    expect(s.email).toMatch(/font-weight:600;">Balance due<\/td>/);
+    expect(s.email).not.toContain("is being financed");
+    expect(s.email).not.toContain("release the funds");
+    expect(s.email).not.toMatch(/financed|financing fee/i);
+    expect(s.email).toContain("has changed since it was last reviewed with you");
+    // Customer PDF: "Balance due", no financed claim.
+    expect(s.pdf).not.toMatch(/Amount\s*financed/);
+    expect(s.pdf).toContain("Balance due");
+    expect(s.pdf).not.toMatch(/Financing\s*fee/i);
+  };
+
+  it("(a) a with-deposit verification whose deposit is then voided reads as an ordinary balance on the page, the invoice email and the PDF", async () => {
+    const est = await issue("7c1");
+    const { plan, depositId } = await verifiedWithDeposit(est.id);
+    const label = `Amount financed through Synchrony — Plan ${plan.planNumber}`;
+
+    // Before the void the balance is exactly what Synchrony approved: the amount financed.
+    const before = (await summaryOf(est.id))!;
+    expect(before.financingFee).toMatchObject({ drifted: false, locked: false, feeBase: 283.33 });
+    const ok = await customerSurfaces(est);
+    expect(ok.page).toContain(label);
+    expect(ok.email).toContain(label);
+    expect(ok.pdf).toMatch(/Amount\s*financed\s*through\s*Synchrony/);
+
+    // The deposit is voided: the 3% is cleared, the fee stays on, and the balance is no longer the fee's base.
+    expect((await voidIt(depositId, "Check bounced")).status).toBe(200);
+    const after = (await summaryOf(est.id))!;
+    expect(after.financingFee).toMatchObject({ drifted: true, locked: false });
+    expect(after.balanceBeforeFee).not.toBe(after.financingFee!.feeBase);
+    expectOrdinary(await customerSurfaces(est), plan.planNumber);
+  }, 30_000);
+
+  it("(b) a change order that joins the invoice after verification reads as an ordinary balance on the page, the invoice email and the PDF", async () => {
+    const est = await issue("7c2");
+    const { plan, owed } = await financed(est.id);
+    const ok = await customerSurfaces(est);
+    expect(ok.page).toContain(`Amount financed through Synchrony — Plan ${plan.planNumber}`);
+    expect(ok.page).toContain(`$${owed.toFixed(2)}`);
+
+    // A signed $100 change order joins the invoice after the fee was verified.
+    await prisma.issuedEstimate.create({
+      data: {
+        number: `0000-${MARK}7c2-CO`,
+        token: `c7${Date.now().toString(16)}`.padEnd(64, "1"),
+        status: "signed", draftId, customerId, serviceAddressId: propertyId,
+        customerName: `${MARK} Customer`, customerEmail: "p6rf-customer@example.com", serviceAddress: "6 Review Lane, Hermitage, TN",
+        title: "Added receptacle", scopeText: "Added receptacle.", workSubtotal: 100, tripCharge: 0, total: 100,
+        sentAt: new Date(), sentTo: "p6rf-customer@example.com", signedAt: new Date(), signerName: `${MARK} Customer`, signedChannel: "email",
+        depositRequired: false, selectedOptions: ["A"], changeOrderForId: est.id,
+        comboCapJson: JSON.stringify({ applied: false, reduction: 0, ceiling: 0, bandLabel: "n/a" }),
+        options: { create: [{ option: "A", label: "Receptacle", subtotal: 100, lineCount: 1 }] },
+      },
+    });
+    const after = (await summaryOf(est.id))!;
+    expect(after.billedTotal).toBe(525);
+    expect(after.financingFee).toMatchObject({ drifted: true, locked: false, feeBase: 283.33 });
+    expect(after.balanceBeforeFee).toBe(383.33);
+    expectOrdinary(await customerSurfaces(est), plan.planNumber);
+  }, 30_000);
+
+  it("(c) the un-drifted fee still reads 'Amount financed through Synchrony' with the financed sentence, on all three", async () => {
+    const est = await issue("7c3");
+    const { plan, owed } = await financed(est.id);
+    expect((await summaryOf(est.id))!.financingFee).toMatchObject({ drifted: false, locked: false });
+    const s = await customerSurfaces(est);
+    const label = `Amount financed through Synchrony — Plan ${plan.planNumber}`;
+    expect(s.page).toContain(label);
+    expect(s.email).toContain(label);
+    expect(s.email).toContain(`$${owed.toFixed(2)} is being financed through your Synchrony plan`);
+    expect(s.email).not.toContain("has changed since it was last reviewed");
+    expect(s.pdf).toMatch(/Amount\s*financed\s*through\s*Synchrony/);
+    expect(s.pdf).not.toContain("Balance due");
+  }, 30_000);
+
+  it("(d) the company PDF (\"Our copy\") prints the fee as its own line over 'Balance due'; the customer PDF prints no fee line", async () => {
+    const est = await issue("7c4");
+    const { plan, fee, owed } = await financed(est.id);
+    const company = pdfText((await pdfOf(est.id, "company")).body as Buffer);
+    expect(company).toMatch(new RegExp(`Financing\\s*fee\\s*.\\s*Plan\\s*${plan.planNumber}`));
+    expect(company).toContain(fee.toFixed(2));
+    expect(company).toContain("Balance due");
+    expect(company).not.toMatch(/Amount\s*financed/);
+    expect(company).toContain(owed.toFixed(2));
+
+    const customer = pdfText((await pdfOf(est.id, "customer")).body as Buffer);
+    expect(customer).not.toMatch(/Financing\s*fee/i);
+    expect(customer).toMatch(/Amount\s*financed\s*through\s*Synchrony/);
+    expect(customer).not.toContain("Balance due");
+  }, 30_000);
 });
 
 // ─── 8. Undoing an office acceptance with a live fee ─────────────────────────────────────────
@@ -379,7 +548,7 @@ describe("undo acceptance", () => {
     expect((await voidIt(depositId, "Keyed against the wrong invoice")).status).toBe(200);
     const blocked = await undoOfficeAcceptance(prisma, est.id);
     expect(blocked.ok).toBe(false);
-    expect((blocked as { reason: string }).reason).toMatch(/financing fee is on this invoice/);
+    expect((blocked as { reason: string }).reason).toMatch(/Financing is verified on this invoice/);
     expect((await prisma.issuedEstimate.findUniqueOrThrow({ where: { id: est.id } })).signedAt).not.toBeNull();
     await removeFinancingFee(prisma, feeId, "Customer never applied");
     expect((await undoOfficeAcceptance(prisma, est.id)).ok).toBe(true);

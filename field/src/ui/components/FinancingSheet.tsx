@@ -10,7 +10,7 @@
  * places), so this belongs on the phone's customer screen - the twin of the CRM's FinancingSheet,
  * reading the SAME words and lookups from shared/financingDisplay.ts.
  *
- * THIS COMPONENT CALCULATES NOTHING. Deposit, financing fee (its own line), amount financed and the
+ * THIS COMPONENT CALCULATES NOTHING. Deposit, amount financed (no fee line - Kyle, 2026-11-28) and the
  * monthly payment were worked out on the server by the one shared calculator and arrive in the quote
  * payload's `money.financing`; the phone looks the ticked selection up and prints it. The payload
  * holds no Synchrony discount rate - Red Cedar's cost - so there is none to show or to hide

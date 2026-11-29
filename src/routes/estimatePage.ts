@@ -3,10 +3,12 @@
  *
  * THE ONLY UNAUTHENTICATED SURFACE THIS PROMPT ADDS, and it is two routes:
  *
- *   GET  /e/:token        read the estimate (records the first view)
- *   POST /e/:token/sign   accept it
+ *   GET  /e/:token          read the estimate (records the first view)
+ *   POST /e/:token/sign     accept it
+ *   POST /e/:token/finance  save the customer's financing choice (Kyle, 2026-11-28): one of two
+ *                           options and one plan, on that one estimate, then on to Synchrony
  *
- * Both are on the P015 allowlist with credential "URL-path token", and nothing else was added.
+ * All are on the P015 allowlist with credential "URL-path token", and nothing else was added.
  *
  * THE CAPABILITY MODEL. The token is 32 random bytes (256 bits) and it scopes to exactly one
  * estimate: every read is `findUnique({ where: { token } })`, so there is no id, no list, no
@@ -26,6 +28,7 @@
  */
 
 import express from "express";
+import { rateLimit } from "express-rate-limit";
 import { prisma } from "../lib/prisma";
 import { asyncHandler, readParam } from "../lib/routeHelpers";
 import {
@@ -38,6 +41,7 @@ import { notifyOwnerSigned, publicBaseUrl } from "../services/issuedEstimateSend
 import { paymentSummary } from "../services/stripePayments";
 import { createJobFromSignedEstimate } from "../services/accountSpine";
 import { archiveCompetingEstimates } from "../services/estimateArchive";
+import { saveCustomerFinancingChoice } from "../services/financingFee";
 
 export const estimatePageRouter = express.Router();
 
@@ -93,16 +97,81 @@ async function depositState(estimate: { id: string; signedAt: Date | null; token
     paidInFull: summary.paidInFull,
     payUrl: summary.depositPayUrl,
     // The block renders for a multi-document invoice, or whenever a financing fee is on it
-    // (2026-10-09): the fee is its own line and the balance carries it, so the page must say so.
+    // (2026-10-09): the balance carries the fee, so the page must say what the balance is. It reads
+    // "Amount financed through Synchrony" with the fee inside it - never a fee line or the fee itemized
+    // (Kyle, 2026-11-28, "Remove from customer view").
     invoice: summary.documents.length > 1 || summary.financingFee
       ? {
         number: summary.number, documents: summary.documents, billedTotal: summary.billedTotal, totalPaid: summary.totalPaid, balance: summary.balance,
-        // `locked` (2026-10-09): once the Synchrony payment is recorded the fee is paid and the pay links reopen for anything still owed.
-        financingFee: summary.financingFee ? { planNumber: summary.financingFee.planNumber, fee: summary.financingFee.fee, locked: summary.financingFee.locked } : null,
+        // `locked` (2026-10-09): once the Synchrony payment is recorded the fee is paid and the pay links reopen for anything still owed. `drifted`: the balance moved off what the fee was verified on, so the "amount financed" label is off.
+        financingFee: summary.financingFee ? { planNumber: summary.financingFee.planNumber, fee: summary.financingFee.fee, locked: summary.financingFee.locked, depositDiscount: summary.financingFee.depositDiscount, drifted: summary.financingFee.drifted } : null,
       }
       : null,
   };
 }
+
+/**
+ * THE FINANCING CHOICE (Kyle, 2026-11-28, Tier 2). "Finance this project" opens the customer's choice
+ * on their own estimate page, and this is what its "Continue to Synchrony to apply" button posts: the
+ * option ("Pay 1/3 Deposit — Save 3%" or "No Deposit — Finance Full Balance") and a plan. It is saved
+ * on the ROOT estimate (services/financingFee.ts saveCustomerFinancingChoice owns every rule and
+ * stores nothing else) and the customer is sent on to the Synchrony application from Settings.
+ *
+ * Plain HTML form post, like /sign - it survives a customer with scripts off. Refusals re-render the
+ * estimate page with the reason; an unknown, malformed, superseded or void token is the same 404 page
+ * every other failure on this surface gets. The token is the credential and the only scope; it is not
+ * logged anywhere here. RATE LIMITED per estimate token: this is a write on an unauthenticated route. It is NOT
+ * keyed on req.ip - behind Railway's proxy that is the shared edge address, so one script would lock out every
+ * customer; the token is the credential and is never shared, so junk-token spam only fills junk-token buckets
+ * and each estimate's history can be written at most 20 times a minute.
+ */
+const financeLimiter = rateLimit({
+  windowMs: 60_000,
+  limit: 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+  validate: { keyGeneratorIpFallback: false },
+  keyGenerator: (req) => `finance:${String((req as express.Request).params.token ?? "")}`,
+  // Counted in tests too: the limiter is part of the contract, and the suite posts well under the budget.
+});
+
+estimatePageRouter.post(
+  "/:token/finance",
+  financeLimiter,
+  asyncHandler(async (req, res) => {
+    const token = readParam(req, "token");
+    const body = (req.body ?? {}) as { choice?: unknown; option?: unknown; planNumber?: unknown };
+    // The page posts one radio group whose value is "option|plan"; a plain { option, planNumber } body is accepted too.
+    let option = typeof body.option === "string" ? body.option : "";
+    let planNumber = typeof body.planNumber === "string" ? body.planNumber : "";
+    if (typeof body.choice === "string" && body.choice.includes("|")) {
+      const [o, ...rest] = body.choice.split("|");
+      option = o;
+      planNumber = rest.join("|");
+    }
+    const result = await saveCustomerFinancingChoice(prisma, token, { option, planNumber });
+    if (!result.ok) {
+      if (result.status === 404) {
+        res.status(404).type("html").send(renderUnavailable());
+        return;
+      }
+      const found = await getEstimateByToken(prisma, token);
+      if (!found.ok) {
+        res.status(404).type("html").send(renderUnavailable());
+        return;
+      }
+      res.status(result.status).type("html").send(
+        renderEstimatePage(found.estimate, { financeError: result.reason, deposit: await depositState(found.estimate) })
+      );
+      return;
+    }
+    // On to the Synchrony application (Settings -> financingUrl, https-only validated at the source).
+    // No Referer to Synchrony: this request URL carries the token, and an older browser's default policy
+    // would send it whole. The header on the redirect governs the hop.
+    res.setHeader("Referrer-Policy", "no-referrer");
+    res.redirect(303, result.financingUrl);
+  })
+);
 
 estimatePageRouter.post(
   "/:token/sign",

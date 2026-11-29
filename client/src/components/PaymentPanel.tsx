@@ -40,6 +40,7 @@ import { WarrantyClaimTracker } from "./WarrantyCoveragePanel";
 import { RefundedPaymentNote, VoidPaymentButton, VoidedPaymentNote } from "./VoidPaymentButton";
 import { FINANCING_IN_PROGRESS, financingInProgress, SynchronyFinancing } from "./SynchronyFinancing";
 import { GOOGLE_REVIEW_URL } from "../../../shared/reviewRequestUrl";
+import { FINANCING_NO_DEPOSIT_CHOSEN } from "../../../shared/financingDisplay";
 import { REVIEW_BLOCK_SENTENCES } from "../../../shared/reviewRequestBlock";
 import { SendEmailPanel } from "./SendEmailPanel";
 import type { EmailKindOffer, EmailRecord } from "./SendEmailPanel";
@@ -82,6 +83,8 @@ export function invoiceEmailRecord(info: PaymentInfo): EmailRecord {
   const financing = financingInProgress(info);
   const depositRemaining = Math.max(0, info.depositDue - info.depositPaid);
   const depositDue = info.stripeConfigured && info.depositRequired && !info.depositSatisfied && depositRemaining > 0;
+  // A customer who chose "No Deposit — Finance Full Balance" is not asked for one (Tier 3): greyed with the reason, not refused after the click.
+  const noDepositChosen = info.financingStatus?.option === "no_deposit" && !info.financingStatus.verified;
   const reviewBlock = !e?.jobId
     ? "A review request needs the job - this invoice has no job yet."
     : e.jobStatus !== "completed"
@@ -102,7 +105,7 @@ export function invoiceEmailRecord(info: PaymentInfo): EmailRecord {
       ...(info.paidInFull
         ? [receiptOffer(info)]
         : [{ kind: "invoice" as const, label: `Invoice ${info.number} — ${money(info.balance)} due` }, receiptOffer(info)]),
-      ...(depositDue ? [{ kind: "deposit" as const, label: `Deposit request — ${money(depositRemaining)}`, blocked: financing ? FINANCING_IN_PROGRESS : null }] : []),
+      ...(depositDue ? [{ kind: "deposit" as const, label: `Deposit request — ${money(depositRemaining)}`, blocked: financing ? FINANCING_IN_PROGRESS : noDepositChosen ? FINANCING_NO_DEPOSIT_CHOSEN : null }] : []),
       { kind: "financing", label: "Financing link" },
       { kind: "review", label: "Review request", blocked: reviewBlock },
       { kind: "message", label: "Message" },
@@ -264,6 +267,12 @@ export function PaymentPanel({ jobId, estimateId, emailPanel = true, emailThread
           Financing fee — Plan {info.financingFee.planNumber}: <b>{money(info.financingFee.fee)}</b> (included in the balance)
         </p>
       )}
+      {/* The 3% the deposit earns (Kyle, 2026-11-28), its own line like the fee: it closes the invoice to zero and is never collected money. */}
+      {info.financingFee && (info.financingFee.depositDiscount ?? 0) > 0 && (
+        <p className="mt-1 text-sm text-rce-muted">
+          Deposit discount (3%): <b>−{money(info.financingFee.depositDiscount ?? 0)}</b> (taken off the balance)
+        </p>
+      )}
       {info.depositRequired && !info.depositSatisfied && (
         <p className="mt-1 text-xs text-amber-800">
           This job can't be scheduled until the deposit is in — charge it below or record the cash/check.
@@ -350,8 +359,9 @@ export function PaymentPanel({ jobId, estimateId, emailPanel = true, emailThread
       )}
 
       {/*
-        PAY BALANCE WITH SYNCHRONY (Kyle, 2026-10-08, decisions 7, 8, 12): pick the plan, add the
-        financing fee, later record the Synchrony payment; remove the fee with a reason until then.
+        VERIFY FINANCING (Kyle, 2026-11-28; it was "Pay balance with Synchrony", 2026-10-08): the
+        option, the plan and Synchrony's approval number in one step, later record the Synchrony
+        payment; remove the verification with a reason until then. One tool: this is the only place.
         Only on a signed invoice with a balance — the component greys itself with the reason.
       */}
       {(!info.paidInFull || info.financingFee) && <SynchronyFinancing info={info} queryKey={queryKey} />}

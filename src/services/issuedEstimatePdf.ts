@@ -36,12 +36,12 @@ import { signatureBuffer } from "./signatureImage";
 import { acceptedViaPhrase, isOfficeAcceptance } from "../../shared/acceptance";
 import { ALL_OPTIONS } from "../../shared/estimateOptions";
 import { quotedRangeText, type QuoteRange } from "../../shared/quoteMoney";
+import { financedBalanceLabel } from "../../shared/financingDisplay";
 import { discountFor, discountLabel, programmeFor } from "./discounts";
 import type { WarrantyClaim } from "./stripePayments";
 import { warrantyCompanyLine, warrantyNoticeText, warrantyRowLabel } from "./warrantyNotice";
 import {
   drawFinancingOptions,
-  financingDepositLineFor,
   financingLinesFor,
   type PdfFinancing,
 } from "./issuedEstimatePdfFinancing";
@@ -164,11 +164,16 @@ export interface PdfEstimate {
     /** What is owed — includes the financing fee below when one is applied (2026-10-09). */
     balance: number;
     /**
-     * The financing fee on the invoice (Kyle, 2026-10-08, decision 7: "shown as its own line,
-     * never folded in") — the plan number and the fee in dollars only, never a rate. When set the
-     * appendix prints even for a one-document invoice (plan Detail B item J).
+     * The financing fee on the invoice — the plan number and the fee in dollars only, never a rate.
+     * The CUSTOMER's copy prints no fee line and no fee amount (Kyle, 2026-11-28, "Remove from
+     * customer view"): its balance row reads "Amount financed through Synchrony — Plan N" while the fee
+     * is applied and unpaid (`locked` = the Synchrony payment is recorded) and the balance still
+     * equals what the fee was worked on (`drifted` = it no longer does: the ordinary "Balance due"
+     * label then). The COMPANY copy (office surface, "Our copy (PDF)") keeps the fee as its own
+     * "Financing fee — Plan N" line (2026-10-08) over an ordinary "Balance due". When set the appendix
+     * prints even for a one-document invoice (plan Detail B item J).
      */
-    financingFee?: { planNumber: string; fee: number } | null;
+    financingFee?: { planNumber: string; fee: number; depositDiscount?: number; locked?: boolean; drifted?: boolean } | null;
   } | null;
 }
 
@@ -491,13 +496,11 @@ export async function renderEstimatePdf(
     the total printed just above. Final layout
     (Kyle, 2026-10-10): a heading, one "Plan N · APR · months · $X/mo" line per plan, and the
     Synchrony link - Synchrony's own page carries the legal terms, so there is no table, no
-    fee note and no terms page here. The one addition (Kyle, 2026-11-27: "when someone chooses
-    financing it needs to be clear they pay a deposit still") is a single deposit sentence under
-    the link, the same line the estimate email carries.
+    deposit/fee note and no terms page here.
   */
-  const financingInput =
+  const financingLines =
     audience === "customer" && estimate.financing && !ranged
-      ? {
+      ? financingLinesFor({
           financing: estimate.financing,
           billedBeforeCoverage: jobBilled,
           coveredAmount: estimate.warranty ? estimate.warranty.coveredAmount : 0,
@@ -506,12 +509,9 @@ export async function renderEstimatePdf(
             estimate.signedAt && estimate.invoice && estimate.invoice.documents.length > 1
               ? estimate.invoice.billedTotal
               : null,
-        }
+        })
       : null;
-  const financingLines = financingInput ? financingLinesFor(financingInput) : null;
-  if (financingLines && financingInput) {
-    drawFinancingOptions(doc, financingLines, profile.financingUrl, financingDepositLineFor(financingInput));
-  }
+  if (financingLines) drawFinancingOptions(doc, financingLines, profile.financingUrl);
 
   // ── The company's working sheet ──
   if (audience === "company") {
@@ -736,12 +736,20 @@ export async function renderEstimatePdf(
     doc.font("Helvetica-Bold").text("Invoice total", 50, yTotal, { width: 380 });
     doc.text(money(estimate.invoice.billedTotal), 430, yTotal, { width: 120, align: "right" });
     doc.font("Helvetica");
-    // THE FINANCING FEE AS ITS OWN LINE (Kyle, 2026-10-08, decision 7; review finding 2026-10-09):
-    // the balance below carries it, so without this row "total − paid" would not equal "balance".
-    if (fee) {
+    // The CUSTOMER's copy has NO "Financing fee" LINE (Kyle, 2026-11-28, "Remove from customer view"; it
+    // was its own line, 2026-10-08 decision 7): its balance below still carries the fee and reads as the
+    // amount financed while it is applied and unpaid. The COMPANY copy is an office surface - the fee
+    // is its own line there, as before, over an ordinary "Balance due". The 3% the deposit earned
+    // (Kyle, 2026-11-28) keeps its own line on both.
+    if (fee && audience === "company") {
       const yFee = doc.y;
       doc.text(`Financing fee — Plan ${fee.planNumber}`, 50, yFee, { width: 380 });
       doc.text(money(fee.fee), 430, yFee, { width: 120, align: "right" });
+    }
+    if (fee && (fee.depositDiscount ?? 0) > 0) {
+      const yDisc = doc.y;
+      doc.text("Deposit discount (3%)", 50, yDisc, { width: 380 });
+      doc.text(`-${money(fee.depositDiscount ?? 0)}`, 430, yDisc, { width: 120, align: "right" });
     }
     // The balance prints whenever there is a payment OR a fee — with a fee on and nothing paid,
     // the figure owed is still not the invoice total, and the document must say what it is.
@@ -752,7 +760,7 @@ export async function renderEstimatePdf(
         doc.text(money(estimate.invoice.totalPaid), 430, yPaid, { width: 120, align: "right" });
       }
       const yBal = doc.y;
-      doc.text("Balance due", 50, yBal, { width: 380 });
+      doc.text((audience === "customer" ? financedBalanceLabel(fee) : null) ?? "Balance due", 50, yBal, { width: 380 });
       doc.text(money(estimate.invoice.balance), 430, yBal, { width: 120, align: "right" });
     }
   }

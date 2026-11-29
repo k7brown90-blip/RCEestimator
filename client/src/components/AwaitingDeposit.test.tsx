@@ -37,7 +37,8 @@ describe("AwaitingDeposit", () => {
     renderWithProviders(<AwaitingDeposit />);
 
     expect(await screen.findByRole("heading", { name: "Signed — awaiting deposit (2)" })).toBeInTheDocument();
-    expect(screen.getByText("Signed, deposit not in yet. Not on the schedule until it is. Financing customers pay the one-third deposit too.")).toBeInTheDocument();
+    // Reworded 2026-11-28 (Kyle): financing no longer requires the deposit - a customer financing with none leaves this list when the office verifies their Synchrony approval.
+    expect(screen.getByText("Signed, deposit not in yet. Not on the schedule until it is. A customer financing with no deposit leaves this list when you verify their Synchrony approval on Take payment.")).toBeInTheDocument();
     expect(screen.getByText("Pat Homeowner")).toBeInTheDocument();
     expect(screen.getAllByText("12 Main St, Smyrna, TN").length).toBe(2);
     expect(screen.getAllByText(/Panel upgrade/).length).toBe(2);
@@ -51,6 +52,17 @@ describe("AwaitingDeposit", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Take payment" }));
     expect(screen.getByTestId("search")).toHaveTextContent("?job=job-1");
+  });
+
+  it("shows what the customer chose beside the row - 'Financing chosen — no deposit — Plan 965 — not verified' - and nothing when they chose nothing (Kyle, 2026-11-28, Tier 4)", async () => {
+    vi.spyOn(api, "awaitingDeposit").mockResolvedValue([
+      { ...row, financing: { option: "no_deposit", planNumber: "965", chosenAt: "2026-11-28T12:00:00.000Z", chosenBy: "customer", verified: false, approvalNumber: null, verifiedAt: null, verifiedBy: null } },
+      { ...row, visitId: "job-2", customerName: "Sam Second", financing: null },
+    ]);
+    renderWithProviders(<AwaitingDeposit />);
+
+    expect(await screen.findByTestId("awaiting-financing")).toHaveTextContent("Financing chosen — no deposit — Plan 965 — not verified");
+    expect(screen.getAllByTestId("awaiting-financing")).toHaveLength(1); // the row with no choice shows no line
   });
 
   it("is hidden when nothing is waiting on a deposit", async () => {

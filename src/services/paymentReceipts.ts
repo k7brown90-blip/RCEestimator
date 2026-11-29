@@ -16,11 +16,10 @@ import { sendBrandedEmail, escapeHtml, noteHtml } from "./confirmationEmail";
 import { logSystemEvent } from "./systemEvents";
 import { paymentSummary, type PaymentSummary } from "./stripePayments";
 import { warrantyEmailLine } from "./warrantyNotice";
-import { plansFromSnapshot } from "./financingSettings";
-import { FINANCING_DEPOSIT_STILL_DUE } from "../../shared/financingDisplay";
 import { invoiceRootId } from "./invoiceGroup";
 import { BALANCE_DUE_TERMS } from "./paymentTerms";
 import { FINANCING_IN_PROGRESS, financingInProgress } from "./financingFee";
+import { FINANCING_CHOSEN_WITH_DEPOSIT, FINANCING_NO_DEPOSIT_CHOSEN, financedBalanceLabel } from "../../shared/financingDisplay";
 import { resolveRecipients, withCcText } from "./emailCc";
 import { photoAttachments, renderInvoicePdf } from "./issuedEstimateSend";
 import { renderReceiptReports } from "./receiptReports";
@@ -57,15 +56,18 @@ const KIND_LABEL = PAYMENT_KIND_LABEL;
 const METHOD_LABEL = PAYMENT_METHOD_LABEL;
 
 /**
- * The financing fee as its own line (Kyle, 2026-10-08: "Shown as its own line, never folded in"),
- * above the balance, whenever one is applied on the invoice. Empty otherwise — an invoice paid any
+ * The "Deposit discount (3%)" line above the balance, whenever a verified financing option earned one.
+ * There is NO "Financing fee" line any more (Kyle, 2026-11-28, "Remove from customer view"; it was
+ * "shown as its own line, never folded in", 2026-10-08): the customer sees the amount financed (the
+ * balance row's label, `financedBalanceLabel`) and never a line called a financing fee. The office
+ * keeps the fee as its own line in the CRM. Empty when no discount applies - an invoice paid any
  * other way reads exactly as it did.
  */
-export function financingFeeRow(summary: Pick<PaymentSummary, "financingFee">): string {
+export function depositDiscountRow(summary: Pick<PaymentSummary, "financingFee">): string {
   const fee = summary.financingFee;
-  if (!fee) return "";
-  return `<tr><td style="padding:4px 0;color:#666;">Financing fee — Plan ${escapeHtml(fee.planNumber)}</td>
-    <td style="text-align:right;">$${fee.fee.toFixed(2)}</td></tr>`;
+  if (!fee || !(fee.depositDiscount > 0)) return "";
+  return `<tr><td style="padding:4px 0;color:#1a5c2e;">Deposit discount (3%)</td>
+    <td style="text-align:right;color:#1a5c2e;">−$${fee.depositDiscount.toFixed(2)}</td></tr>`;
 }
 
 /**
@@ -106,10 +108,16 @@ export async function sendDepositRequestEmail(
   estimateId = await invoiceRootId(prisma, estimateId);
   const est = await prisma.issuedEstimate.findUnique({
     where: { id: estimateId },
-    select: { number: true, title: true, token: true, customerName: true, customerEmail: true, signedAt: true, financingPlansJson: true },
+    select: { number: true, title: true, token: true, customerName: true, customerEmail: true, signedAt: true, financingChoiceOption: true },
   });
   if (!est) return { ok: false, reason: "Estimate not found." };
   if (!est.signedAt) return { ok: false, reason: "This estimate has not been signed yet." };
+  // THE DEPOSIT REQUEST FOLLOWS THE CUSTOMER'S FINANCING CHOICE (Kyle, 2026-11-28, Tier 3): a customer
+  // who chose to finance the whole balance with no deposit is not asked for one - the office verifies
+  // their Synchrony approval instead. Clearing the choice (the payment card) lifts this.
+  if (est.financingChoiceOption === "no_deposit") {
+    return { ok: false, reason: FINANCING_NO_DEPOSIT_CHOSEN };
+  }
   const recipients = resolveRecipients(
     { toOverride: opts.toOverride, onFile: est.customerEmail, cc: opts.cc },
     "No customer email on file — add one to the account first, or type an address when sending.",
@@ -128,7 +136,7 @@ export async function sendDepositRequestEmail(
   // deposit pay link this email carries is closed (chargeableAmount refuses). Never send a
   // customer to a dead end - refused here with the reason, which the panel shows.
   if (financingInProgress(summary)) {
-    return { ok: false, reason: `${FINANCING_IN_PROGRESS} — the deposit pay link is closed. Remove the financing fee (with a reason) to collect the deposit again, then add the fee back.` };
+    return { ok: false, reason: `${FINANCING_IN_PROGRESS} — the deposit pay link is closed. Remove the financing verification (with a reason) to collect the deposit again, then verify the financing again.` };
   }
 
   const due = Math.round((summary.depositDue - summary.depositPaid) * 100) / 100;
@@ -149,11 +157,7 @@ export async function sendDepositRequestEmail(
       (invoice ${escapeHtml(est.number)}). To reserve your spot on the schedule, a deposit of
       <strong>$${due.toFixed(2)}</strong> — one third of the total — is due up front. We can't book
       the work until it's in.</p>
-      ${
-        // Where financing is on offer on this estimate (the same rule as the customer's signed page:
-        // plans frozen at issue) the deposit is still due - Kyle, 2026-11-27.
-        plansFromSnapshot(est.financingPlansJson) ? `<p style="font-size:14px;">${escapeHtml(FINANCING_DEPOSIT_STILL_DUE)}</p>` : ""
-      }
+      ${est.financingChoiceOption === "with_deposit" ? `<p style="font-size:14px;">${escapeHtml(FINANCING_CHOSEN_WITH_DEPOSIT)}</p>` : ""}
       ${(opts.message ?? "").trim() ? `<p style="font-size:15px;">${noteHtml(opts.message ?? "")}</p>` : ""}
       <p style="margin:24px 0;">
         <a href="${escapeHtml(payUrl)}"
@@ -223,10 +227,10 @@ export async function sendPaymentReceiptEmail(
       ${invoiceDocumentRows(summary)}
       ${warrantyRow(summary)}
       <tr><td style="padding:4px 0;color:#666;">${summary.warrantyCovered > 0 ? "Your total" : "Invoice total"}</td><td style="text-align:right;">$${summary.billedTotal.toFixed(2)}</td></tr>
-      ${financingFeeRow(summary)}
+      ${depositDiscountRow(summary)}
       ${discountRows(summary)}
       <tr><td style="padding:4px 0;color:#666;">Paid to date</td><td style="text-align:right;">$${summary.totalPaid.toFixed(2)}</td></tr>
-      <tr style="border-top:2px solid #1a5c2e;"><td style="padding:6px 0;font-weight:600;">${paidInFull ? "Balance" : "Remaining balance"}</td>
+      <tr style="border-top:2px solid #1a5c2e;"><td style="padding:6px 0;font-weight:600;">${paidInFull ? "Balance" : escapeHtml(financedBalanceLabel(summary.financingFee) ?? "Remaining balance")}</td>
         <td style="text-align:right;font-weight:700;">${paidInFull ? "PAID IN FULL" : `$${summary.balance.toFixed(2)}`}</td></tr>
     </table>
     ${paidInFull
@@ -344,7 +348,7 @@ export async function sendReceiptEmail(
       ${est.serviceAddress ? `<tr><td style="padding:4px 0;color:#666;">Service address</td><td style="text-align:right;">${escapeHtml(est.serviceAddress)}</td></tr>` : ""}
       ${invoiceDocumentRows(summary)}
       <tr><td style="padding:4px 0;color:#666;">${summary.warrantyCovered > 0 ? "Your total" : "Invoice total"}</td><td style="text-align:right;">$${summary.billedTotal.toFixed(2)}</td></tr>
-      ${financingFeeRow(summary)}
+      ${depositDiscountRow(summary)}
       ${discountRows(summary)}
       <tr><td style="padding:4px 0;color:#666;">Paid to date</td><td style="text-align:right;">$${summary.totalPaid.toFixed(2)}</td></tr>
       <tr style="border-top:2px solid #1a5c2e;"><td style="padding:6px 0;font-weight:600;">Balance</td><td style="text-align:right;font-weight:700;">PAID IN FULL</td></tr>

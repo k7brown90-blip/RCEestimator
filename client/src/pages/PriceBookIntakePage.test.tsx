@@ -565,7 +565,9 @@ describe("PriceBookIntakePage - financing under the totals bar", () => {
     const headline = `or from $${FIN.bySelection["A+B"].fromMonthly}/mo with financing`;
     fireEvent.click(await screen.findByRole("button", { name: headline }));
     const dialog = await screen.findByRole("dialog", { name: "Financing options" });
-    expect(within(dialog).getByText("Financing fee — Plan 965")).toBeInTheDocument();
+    // Kyle, 2026-11-28, "Remove from customer view": the cards show amount financed, never a fee line.
+    expect(within(dialog).getAllByText("Amount financed").length).toBeGreaterThan(0);
+    expect(within(dialog).queryByText(/Financing fee/)).toBeNull();
     expect(within(dialog).getByText(/Options A \+ B · total \$1200\.00/)).toBeInTheDocument();
   });
 

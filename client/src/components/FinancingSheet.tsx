@@ -9,7 +9,7 @@
  * Used on the two office screens that stand in front of a customer or a customer's number: "Present
  * to the customer" (PresentationPage) and the Estimate Intake totals bar (PriceBookIntakePage).
  *
- * THIS COMPONENT CALCULATES NOTHING. The deposit, the financing fee (its own line), the amount
+ * THIS COMPONENT CALCULATES NOTHING. The deposit, the amount
  * financed and the monthly payment were worked out on the server by the one shared calculator and
  * arrive in `money.financing`; this looks the ticked selection up (shared/financingDisplay.ts) and
  * prints it. It also holds no Synchrony discount rate - Red Cedar's cost - because the payload it

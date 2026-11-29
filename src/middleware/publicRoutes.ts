@@ -216,6 +216,10 @@ export const PUBLIC_ROUTES: PublicRoute[] = [
     reason: "The signature submission from that page — the only write on this surface. Same token, same one-estimate scope; sign-once is enforced by a conditional update in issuedEstimateService.",
   },
   {
+    methods: ["POST"], path: "/e/:token/finance", credential: "URL-path token",
+    reason: "The customer's financing choice from the \"Finance this project\" panel on their own estimate page (Kyle, 2026-11-28): one of two options and one plan, stored on that one estimate, then the page sends them on to Synchrony. Same token and one-estimate scope as /sign; stores only the option, the plan and when; rate-limited per estimate token (not per IP: behind the proxy that is shared); a void, lost, superseded or change-order estimate is refused.",
+  },
+  {
     methods: ["GET"], path: "/pay/:token", credential: "URL-path token",
     reason: "The customer's pay-online link from the invoice email. Same estimate token as /e; mints a fresh Stripe Checkout session and redirects — signed, unpaid estimates only, enforced in stripePayments.",
   },

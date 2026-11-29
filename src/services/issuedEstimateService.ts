@@ -42,7 +42,7 @@ import { checkSignatureImage } from "./signatureImage";
 import { logSystemEvent } from "./systemEvents";
 import { bandsFrom, capBasisCost, selectionCap, type MarkupBand } from "./materialMarkupCap";
 import { frozenSelectionDiscount, programmeFor } from "./discounts";
-import { snapshotActiveFinancingPlansJson } from "./financingSettings";
+import { snapshotActiveFinancingPlansJson, plansFromSnapshot } from "./financingSettings";
 import { notifyOwnerViewed } from "./issuedEstimateSend";
 import { emitHubEventSafe } from "./hubEvents";
 import { getIssuedQuoteMoney } from "./quoteMoney";
@@ -1838,10 +1838,29 @@ async function replaceInPlace(
 /** Re-key the graduated row onto the previous one's house number, one revision up, and link the chain. */
 async function linkRevision(
   tx: Prisma.TransactionClient,
-  prev: { id: string; number: string; revision: number; warrantyJson: string | null },
+  prev: {
+    id: string; number: string; revision: number; warrantyJson: string | null;
+    financingChoiceOption: string | null; financingChoicePlan: string | null; financingChosenAt: Date | null; financingChosenBy: string | null;
+  },
   estimateId: string,
   actor: string | undefined,
 ): Promise<{ id: string; number: string; revision: number }> {
+  // THE CUSTOMER'S FINANCING CHOICE RIDES THE REVISION (Kyle, 2026-11-28, Tier 2/4: it lives on the root until
+  // the office verifies it) - but only where the plan they chose is still one the new revision offers.
+  let carried: { financingChoiceOption: string; financingChoicePlan: string; financingChosenAt: Date | null; financingChosenBy: string | null } | null = null;
+  let notCarried: string | null = null;
+  if (prev.financingChoiceOption && prev.financingChoicePlan) {
+    const fresh = await tx.issuedEstimate.findUnique({ where: { id: estimateId }, select: { financingPlansJson: true, changeOrderForId: true } });
+    const offered = !fresh?.changeOrderForId && (plansFromSnapshot(fresh?.financingPlansJson)?.some((p) => p.active && p.planNumber === prev.financingChoicePlan) ?? false);
+    if (offered) {
+      carried = {
+        financingChoiceOption: prev.financingChoiceOption, financingChoicePlan: prev.financingChoicePlan,
+        financingChosenAt: prev.financingChosenAt, financingChosenBy: prev.financingChosenBy,
+      };
+    } else {
+      notCarried = prev.financingChoicePlan;
+    }
+  }
   const updated = await tx.issuedEstimate.update({
     where: { id: estimateId },
     select: { id: true, number: true, revision: true },
@@ -1854,8 +1873,14 @@ async function linkRevision(
       // re-capped live against the new figures, and the new revision is unsigned, so Kyle can
       // change or clear it there (that is what "revise to change coverage after signing" means).
       warrantyJson: prev.warrantyJson,
+      ...(carried ?? {}),
     },
   });
+  if (notCarried) {
+    await tx.issuedEstimateEvent.create({
+      data: { estimateId, type: "financing_choice_not_carried", actor: actor ?? "human:crm-session", detail: `Financing choice not carried - Plan ${notCarried} is no longer offered on this revision.` },
+    });
+  }
   await tx.issuedEstimateEvent.create({
     data: {
       estimateId: prev.id,

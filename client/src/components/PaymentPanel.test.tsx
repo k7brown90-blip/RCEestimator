@@ -23,6 +23,7 @@ import { QueryClient } from "@tanstack/react-query";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { renderWithProviders } from "../test/renderWithProviders";
 import { PaymentPanel, invoiceEmailRecord } from "./PaymentPanel";
+import { FINANCING_NO_DEPOSIT_CHOSEN } from "../../../shared/financingDisplay";
 import { REVIEW_BLOCK_SENTENCES } from "../../../shared/reviewRequestBlock";
 import { api } from "../lib/api";
 import type { PaymentInfo, ReceiptReportOption } from "../lib/api";
@@ -354,46 +355,102 @@ describe("PaymentPanel", () => {
    * every card / QR / cash-check control is greyed WITH the reason. No plan rate ever reaches this
    * app — the server hands the panel finished dollar figures.
    */
-  describe("pay balance with Synchrony (Kyle, 2026-10-08)", () => {
+  describe("Verify financing (Kyle, 2026-11-28; it was Pay balance with Synchrony, 2026-10-08)", () => {
     const fee = () => ({
       id: "fee-1", planNumber: "965", planDescription: "11.99% APR until paid in full",
       fee: 7.11, feeBase: 233.24, appliedAt: "2026-10-09T12:00:00.000Z", locked: false, lockedByPaymentId: null,
     });
 
-    it("is greyed with the reason until the 1/3 deposit is collected — no no-deposit financing", async () => {
-      vi.spyOn(api, "jobPaymentInfo").mockResolvedValue(info({ depositPaid: 0, totalPaid: 0, balance: 349.86, depositSatisfied: false }));
-      vi.spyOn(api, "emailDeliveries").mockResolvedValue([]);
-      const options = vi.spyOn(api, "financingOptions");
-
-      renderWithProviders(<PaymentPanel jobId="visit-1" />);
-
-      const button = await screen.findByRole("button", { name: "Pay balance with Synchrony" });
-      expect(button).toBeDisabled();
-      expect(button).toHaveAttribute("title", expect.stringMatching(/deposit has not been collected/));
-      expect(options).not.toHaveBeenCalled();
+    const options = (over: Record<string, unknown> = {}) => ({
+      estimateId: "root-1", number: "2026-1093", balance: 233.24, blockedReason: null, withDepositBlockedReason: null, applied: null, choice: null,
+      options: [
+        { planNumber: "965", description: "11.99% APR until paid in full", withDeposit: { fee: 7.11, discount: 10.5, financed: 229.85 }, noDeposit: { fee: 7.11, financed: 240.35 } },
+        { planNumber: "924", description: "No interest if paid in full within 18 months", withDeposit: { fee: 12.36, discount: 10.5, financed: 235.1 }, noDeposit: { fee: 12.36, financed: 245.6 } },
+      ],
+      ...over,
     });
 
-    it("picks the plan from the server's figures and adds the fee", async () => {
-      vi.spyOn(api, "jobPaymentInfo").mockResolvedValue(info());
+    // SUPERSEDED 2026-11-28 (Kyle: "I want to try and get a deposit and will give a 3% discount for those who do. If they can't
+    // there is no discunt and they get full price."): the old pin here was "greyed until the 1/3 deposit is collected - no
+    // no-deposit financing". Now the card is open without a deposit; only the WITH-deposit option waits for it.
+    it("Verify financing is open with no deposit in; 'with deposit' says 'Collect the deposit first, or switch to no deposit.' and 'no deposit' does not wait", async () => {
+      vi.spyOn(api, "jobPaymentInfo").mockResolvedValue(info({ depositPaid: 0, totalPaid: 0, balance: 349.86, depositSatisfied: false }));
       vi.spyOn(api, "emailDeliveries").mockResolvedValue([]);
-      vi.spyOn(api, "financingOptions").mockResolvedValue({
-        estimateId: "root-1", number: "2026-1093", balance: 233.24, blockedReason: null, applied: null,
-        options: [
-          { planNumber: "965", description: "11.99% APR until paid in full", fee: 7.11, financed: 240.35 },
-          { planNumber: "924", description: "No interest if paid in full within 18 months", fee: 12.36, financed: 245.6 },
-        ],
-      });
-      const add = vi.spyOn(api, "addFinancingFee").mockResolvedValue(fee());
+      vi.spyOn(api, "financingOptions").mockResolvedValue(options({ balance: 349.86, withDepositBlockedReason: "Collect the deposit first, or switch to no deposit." }) as never);
+      const verify = vi.spyOn(api, "verifyFinancing").mockResolvedValue({ ...fee(), option: "no_deposit", approvalNumber: "SYN-APPR-9" });
 
       renderWithProviders(<PaymentPanel jobId="visit-1" />);
 
-      fireEvent.click(await screen.findByRole("button", { name: "Pay balance with Synchrony" }));
-      expect(await screen.findByText(/Financing fee — Plan 965:/)).toBeInTheDocument();
-      expect(screen.getByText("$240.35")).toBeInTheDocument();
-      fireEvent.change(screen.getByLabelText("Synchrony plan"), { target: { value: "924" } });
-      expect(await screen.findByText(/Financing fee — Plan 924:/)).toBeInTheDocument();
-      fireEvent.click(screen.getByRole("button", { name: "Add the financing fee" }));
-      await waitFor(() => expect(add).toHaveBeenCalledWith("root-1", "924"));
+      const open = await screen.findByRole("button", { name: "Verify financing" });
+      expect(open).toBeEnabled();
+      expect(screen.queryByRole("button", { name: "Pay balance with Synchrony" })).not.toBeInTheDocument(); // one tool: the old button is gone
+      fireEvent.click(open);
+      fireEvent.click(await screen.findByRole("radio", { name: "Pay 1/3 Deposit — Save 3%" }));
+      expect((await screen.findAllByText("Collect the deposit first, or switch to no deposit.")).length).toBeGreaterThan(0);
+      fireEvent.change(screen.getByLabelText("Synchrony approval number"), { target: { value: "SYN-APPR-9" } });
+      expect(screen.getByRole("button", { name: "Save verification" })).toBeDisabled();
+      fireEvent.click(screen.getByRole("radio", { name: "No Deposit — Finance Full Balance" }));
+      const save = screen.getByRole("button", { name: "Save verification" });
+      expect(save).toBeEnabled();
+      expect(screen.getByText(/switches "Deposit required" off so the job can be scheduled/)).toBeInTheDocument();
+      fireEvent.click(save);
+      await waitFor(() => expect(verify).toHaveBeenCalledWith("root-1", { planNumber: "965", option: "no_deposit", approvalNumber: "SYN-APPR-9" }));
+    });
+
+    it("prefills the option and plan from what the customer chose, shows the status line, requires the approval number, and sends it trimmed", async () => {
+      const choice = { option: "with_deposit" as const, planNumber: "924", chosenAt: "2026-11-28T12:00:00.000Z", chosenBy: "customer", verified: false, approvalNumber: null, verifiedAt: null, verifiedBy: null };
+      vi.spyOn(api, "jobPaymentInfo").mockResolvedValue(info({ financingStatus: choice }));
+      vi.spyOn(api, "emailDeliveries").mockResolvedValue([]);
+      vi.spyOn(api, "financingOptions").mockResolvedValue(options({ choice }) as never);
+      const verify = vi.spyOn(api, "verifyFinancing").mockResolvedValue({ ...fee(), planNumber: "924", option: "with_deposit", approvalNumber: "A-1", depositDiscount: 10.5 });
+
+      renderWithProviders(<PaymentPanel jobId="visit-1" />);
+
+      // Tier 4: the office sees what the customer chose, and that it is not verified yet.
+      expect(await screen.findByTestId("financing-status")).toHaveTextContent("Financing chosen — with deposit — Plan 924 — not verified");
+      fireEvent.click(await screen.findByRole("button", { name: "Verify financing" }));
+      expect(await screen.findByRole("radio", { name: "Pay 1/3 Deposit — Save 3%" })).toBeChecked();
+      expect(screen.getByLabelText("Synchrony plan")).toHaveValue("924");
+      // The internal figures: the fee, the 3% as its own line, and what runs on Synchrony.
+      expect(screen.getByText(/Financing fee — Plan 924:/)).toBeInTheDocument();
+      expect(screen.getByText(/Deposit discount \(3%\):/)).toBeInTheDocument();
+      expect(screen.getByText("$235.10")).toBeInTheDocument();
+      const save = screen.getByRole("button", { name: "Save verification" });
+      expect(save).toBeDisabled(); // no approval number yet
+      expect(save).toHaveAttribute("title", "Type Synchrony's approval number first.");
+      fireEvent.change(screen.getByLabelText("Synchrony plan"), { target: { value: "965" } }); // changeable: the office sets them when told by phone
+      fireEvent.change(screen.getByLabelText("Synchrony approval number"), { target: { value: "  A-1  " } });
+      fireEvent.click(save);
+      await waitFor(() => expect(verify).toHaveBeenCalledWith("root-1", { planNumber: "965", option: "with_deposit", approvalNumber: "A-1" }));
+    });
+
+    it("the customer's choice can be cleared from the card (the office's way out of it)", async () => {
+      const choice = { option: "no_deposit" as const, planNumber: "965", chosenAt: "2026-11-28T12:00:00.000Z", chosenBy: "customer", verified: false, approvalNumber: null, verifiedAt: null, verifiedBy: null };
+      vi.spyOn(api, "jobPaymentInfo").mockResolvedValue(info({ financingStatus: choice }));
+      vi.spyOn(api, "emailDeliveries").mockResolvedValue([]);
+      const clear = vi.spyOn(api, "clearFinancingChoice").mockResolvedValue({ ok: true });
+      renderWithProviders(<PaymentPanel jobId="visit-1" />);
+      fireEvent.click(await screen.findByRole("button", { name: "Clear the customer's choice" }));
+      await waitFor(() => expect(clear).toHaveBeenCalledWith("root-1"));
+    });
+
+    it("the verified status reads 'Financing verified — no deposit — Plan 965 — approval #…' on the same card", async () => {
+      vi.spyOn(api, "emailDeliveries").mockResolvedValue([]);
+      vi.spyOn(api, "jobPaymentInfo").mockResolvedValue(info({
+        balance: 240.35, balanceBeforeFee: 233.24,
+        financingFee: { ...fee(), option: "no_deposit", approvalNumber: "SYN-APPR-9" },
+        financingStatus: { option: "no_deposit", planNumber: "965", chosenAt: "2026-11-28T12:00:00.000Z", chosenBy: "customer", verified: true, approvalNumber: "SYN-APPR-9", verifiedAt: "2026-11-28T13:00:00.000Z", verifiedBy: "human:crm-session" },
+      }));
+      renderWithProviders(<PaymentPanel jobId="visit-1" />);
+      expect(await screen.findByTestId("financing-status")).toHaveTextContent("Financing verified — no deposit — Plan 965 — approval #SYN-APPR-9");
+    });
+
+    it("a deposit discount is its own line beside the fee, and in the Synchrony block", async () => {
+      vi.spyOn(api, "jobPaymentInfo").mockResolvedValue(info({ balance: 229.85, balanceBeforeFee: 233.24, financingFee: { ...fee(), option: "with_deposit", approvalNumber: "A", depositDiscount: 10.5 } }));
+      vi.spyOn(api, "emailDeliveries").mockResolvedValue([]);
+      renderWithProviders(<PaymentPanel jobId="visit-1" />);
+      expect((await screen.findAllByText(/Deposit discount \(3%\)/)).length).toBe(2);
+      expect(screen.getByText(/taken off the balance/)).toBeInTheDocument();
     });
 
     it("with the fee on: its own line, the card and cash paths greyed with the reason, and the Synchrony payment recorded with the authorization number", async () => {
@@ -484,7 +541,7 @@ describe("PaymentPanel", () => {
 
       renderWithProviders(<PaymentPanel jobId="visit-1" />);
 
-      const button = await screen.findByRole("button", { name: "Remove financing fee" });
+      const button = await screen.findByRole("button", { name: "Remove verification" });
       fireEvent.click(button);
       prompt.mockReturnValue("  ");
       fireEvent.click(button);
@@ -504,7 +561,7 @@ describe("PaymentPanel", () => {
 
       renderWithProviders(<PaymentPanel jobId="visit-1" />);
 
-      expect(await screen.findByText("Synchrony payment recorded against this fee.")).toBeInTheDocument();
+      expect(await screen.findByText("Synchrony payment recorded against this financing.")).toBeInTheDocument();
       expect(screen.getByText(/Anything still owed on this invoice is plain invoice money/)).toBeInTheDocument();
       for (const name of ["Balance QR (in person)", "Record payment (cash/check/Zelle)"]) {
         const b = screen.getByRole("button", { name });
@@ -512,7 +569,7 @@ describe("PaymentPanel", () => {
         expect(b, name).not.toHaveAttribute("title", expect.stringContaining("Financing in progress"));
       }
       expect(screen.queryByRole("button", { name: "Record Synchrony payment" })).not.toBeInTheDocument();
-      expect(screen.getByRole("button", { name: "Remove financing fee" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Remove verification" })).toBeDisabled();
     });
 
     it("the balance drifted off the fee's base (a change order joined): 'Record Synchrony payment' is greyed with the reason, and the exit", async () => {
@@ -523,9 +580,9 @@ describe("PaymentPanel", () => {
 
       const button = await screen.findByRole("button", { name: "Record Synchrony payment" });
       expect(button).toBeDisabled();
-      expect(button).toHaveAttribute("title", expect.stringMatching(/balance changed since the financing fee was added/));
-      expect(screen.getByText(/worked on \$233\.24 and the balance after the deposit is now \$383\.24/)).toBeInTheDocument();
-      expect(screen.getByText(/Remove the financing fee \(with a reason\) and add it again/)).toBeInTheDocument();
+      expect(button).toHaveAttribute("title", expect.stringMatching(/balance changed since the financing was verified/));
+      expect(screen.getByText(/worked on \$233\.24 and the balance is now \$383\.24/)).toBeInTheDocument();
+      expect(screen.getByText(/Remove the verification \(with a reason\) and verify again/)).toBeInTheDocument();
     });
 
     it("the amount financed is the whole balance and cannot be edited — no partial releases (decision 8)", async () => {
@@ -542,7 +599,7 @@ describe("PaymentPanel", () => {
       expect(screen.getByText(/no partial releases/)).toBeInTheDocument();
     });
 
-    it("once a Synchrony payment is recorded the fee is locked: 'Remove financing fee' greyed with the reason, the row says plan, auth and net", async () => {
+    it("once a Synchrony payment is recorded the fee is locked: 'Remove verification' greyed with the reason, the row says plan, auth and net", async () => {
       vi.spyOn(api, "jobPaymentInfo").mockResolvedValue(info({
         balance: 0, balanceBeforeFee: -7.11, paidInFull: true, totalPaid: 356.97,
         financingFee: { ...fee(), locked: true, lockedByPaymentId: "pay-9" },
@@ -552,7 +609,7 @@ describe("PaymentPanel", () => {
 
       renderWithProviders(<PaymentPanel jobId="visit-1" />);
 
-      const button = await screen.findByRole("button", { name: "Remove financing fee" });
+      const button = await screen.findByRole("button", { name: "Remove verification" });
       expect(button).toBeDisabled();
       expect(button).toHaveAttribute("title", expect.stringMatching(/void that payment first/));
       expect(screen.queryByRole("button", { name: "Record Synchrony payment" })).not.toBeInTheDocument();
@@ -698,5 +755,24 @@ describe("invoiceEmailRecord - receipt", () => {
     const settled = invoiceEmailRecord(info({ paidInFull: true, balance: 0, email }));
     expect(settled.kinds.map((k) => k.kind)).toEqual(["receipt", "financing", "review", "message"]);
     expect(settled.kinds[0].blocked).toBeUndefined();
+  });
+});
+
+describe("invoiceEmailRecord - deposit request vs. a no-deposit financing choice (Kyle, 2026-11-28, Tier 3)", () => {
+  const unpaid = { depositPaid: 0, totalPaid: 0, balance: 349.86, depositSatisfied: false };
+  const status = { option: "no_deposit" as const, planNumber: "965", chosenAt: "2026-11-28T10:00:00.000Z", chosenBy: "customer", verified: false, approvalNumber: null, verifiedAt: null, verifiedBy: null };
+
+  it("is greyed WITH the reason before the click (the server's sentence), not refused after it", () => {
+    const rec = invoiceEmailRecord(info({ ...unpaid, financingStatus: status }));
+    const deposit = rec.kinds.find((k) => k.kind === "deposit");
+    expect(deposit).toBeDefined();
+    expect(deposit?.blocked).toBe(FINANCING_NO_DEPOSIT_CHOSEN);
+  });
+
+  it("stays offered for a with-deposit choice, no choice, or once the financing is verified", () => {
+    for (const financingStatus of [{ ...status, option: "with_deposit" as const }, null, { ...status, verified: true }]) {
+      const deposit = invoiceEmailRecord(info({ ...unpaid, financingStatus })).kinds.find((k) => k.kind === "deposit");
+      expect(deposit?.blocked ?? null).toBeNull();
+    }
   });
 });

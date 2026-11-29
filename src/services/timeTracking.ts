@@ -47,7 +47,7 @@ import { costChainVisitIds, estimateOptionTotal, materialCostForJobs, type Mater
 import { fullBillOf } from "./stripePayments";
 import { EXCLUDE_TEST_CUSTOMER_VIA_VISIT, EXCLUDE_TEST_VISIT } from "./accountSpine";
 import { NOT_VOID_COMMISSION } from "./commissionVoid";
-import { activeFinancingFeeFor } from "./financingFee";
+import { activeFinancingFeeFor, netFeeOf } from "./financingFee";
 import { getEmployerCostPercent } from "./payrollSettings";
 import { processingCostsForJobs } from "./jobProcessingCosts";
 
@@ -1207,7 +1207,8 @@ export async function commissionBasisForJob(visitId: string): Promise<Commission
   // live fee on the signed invoice rides on top of whichever rung answered, the same way GET /jobs,
   // the account summary and job profitability add it.
   const fee = issued ? await activeFinancingFeeFor(prisma, [issued.changeOrderForId ?? issued.id]) : null;
-  const financingFee = fee?.fee ?? 0;
+  // The fee less the deposit discount (2026-11-28): what financing adds to the job's revenue.
+  const financingFee = fee ? netFeeOf(fee) : 0;
   const base = visit.revenue ?? acceptedTotal ?? signedRevenue ?? null;
   const revenue = base == null ? null : round2(base + financingFee);
 

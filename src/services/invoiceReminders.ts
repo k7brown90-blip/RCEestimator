@@ -46,7 +46,7 @@ import { logSystemEvent } from "./systemEvents";
  * reminded (review finding, 2026-10-09).
  */
 export const REMINDER_PAUSED_FOR_FINANCING =
-  `${FINANCING_IN_PROGRESS} — no reminder is sent. If the financing falls through, remove the financing fee (with a reason) and reminders resume.`;
+  `${FINANCING_IN_PROGRESS} — no reminder is sent. If the financing falls through, remove the financing verification (with a reason) and reminders resume.`;
 
 const QUIET_DAYS = 7;
 const MAX_REMINDERS = 3;

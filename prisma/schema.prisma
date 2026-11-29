@@ -1951,6 +1951,24 @@ model FinancingFee {
   removedAt       DateTime?
   removedBy       String?
   removeReason    String?
+  /// VERIFICATION (Kyle, 2026-11-28: "We need a verificaton of their financing and of deposit paid with that
+  /// option chosen and what plan they picked" - "Synchrony approval number"). This row IS the office's
+  /// verification of the customer's financing: `option` is "with_deposit" or "no_deposit" (null on a fee that
+  /// predates the choice), `approvalNumber` is Synchrony's (trimmed, 60 characters at most), `verifiedBy` /
+  /// `verifiedAt` are who and when. Removed with the row (removedAt), never deleted.
+  option          String?
+  approvalNumber  String?
+  verifiedBy      String?
+  verifiedAt      DateTime?
+  /// "Deposit discount (3%)" in cents, frozen at verification: 3% of the billed documents (after military /
+  /// senior / custom discounts and any warranty share), only for "with_deposit". It is NOT a Payment: it comes
+  /// off what is owed in paymentSummary, so the invoice closes to zero and no collected reader sees it. Zeroed
+  /// if the deposit is voided before Synchrony pays (financingFee.ts reconcileDepositDiscount).
+  depositDiscountCents Int       @default(0)
+  /// A "no_deposit" verification switches "Deposit required" OFF on every live document of the invoice that had it
+  /// on (the root and any signed change order); these are those documents' ids. Removing the verification puts
+  /// each tick back ON where it is still off.
+  depositUntickedIds String[] @default([])
 
   @@index([estimateId])
 }
@@ -3500,6 +3518,18 @@ model IssuedEstimate {
   /// adds nothing to the deposit. Default ON for an ordinary estimate, OFF for a change order
   /// (set at issue; editable afterwards from the payment panel, with an event on the trail).
   depositRequired Boolean @default(true)
+
+  /// THE CUSTOMER'S FINANCING CHOICE (Kyle, 2026-11-28, tiered flow). "Finance this project" opens a choice
+  /// on the customer's own estimate page - "Pay 1/3 Deposit — Save 3%" ("with_deposit") or "No Deposit —
+  /// Finance Full Balance" ("no_deposit") and a plan - and POST /e/:token/finance saves it HERE, on the ROOT
+  /// estimate (a change order never carries one; financing is on the root). Four plain columns, null until
+  /// they choose; they change freely until the office verifies (a FinancingFee row with `verifiedAt`), and the
+  /// office can clear them (financials/financing-choice/clear). Stores nothing the customer typed beyond the
+  /// two picks. `financingChosenBy` is "customer" today.
+  financingChoiceOption String?
+  financingChoicePlan   String?
+  financingChosenAt     DateTime?
+  financingChosenBy     String?
 
   /// "Add to current job" (Kyle, 2026-09-20: "so we avoid wasting time scheduling if we are
   /// already there doing the work"). Change orders only. When ON, signing this change order

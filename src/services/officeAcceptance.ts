@@ -373,7 +373,7 @@ export async function undoOfficeAcceptance(
     prisma.financingFee.count({ where: { estimateId: est.id, removedAt: null } }),
   ]);
   if (financingFees > 0) {
-    return { ok: false, status: 409, reason: "A financing fee is on this invoice — remove it (with a reason) under \"Pay balance with Synchrony\" on the payment panel first, then undo the acceptance." };
+    return { ok: false, status: 409, reason: "Financing is verified on this invoice — remove the verification (with a reason) under \"Verify financing\" on the payment panel first, then undo the acceptance." };
   }
   if (payments > 0) {
     return { ok: false, status: 409, reason: `${payments} payment${payments > 1 ? "s have" : " has"} been recorded on this invoice — the acceptance cannot be undone. Void the estimate instead (refunds stay manual).` };

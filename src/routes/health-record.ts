@@ -65,7 +65,7 @@ import {
 import { sendDiagnosticReportEmail } from "../services/diagnosticReportEmail";
 import { paymentSummary } from "../services/stripePayments";
 import { CompletionError, clearCompletionLine, listCompletionLines, saveCompletionLine } from "../services/jobCompletion";
-import { FINANCING_IN_PROGRESS, financingBlockedReason, financingInProgress } from "../services/financingFee";
+import { FINANCING_IN_PROGRESS, FinancingFeeError, clearFinancingChoice, financingBlockedReason, financingInProgress, financingOptionsFor, removeFinancingFee, verifyFinancing } from "../services/financingFee";
 import { LIVE_SIGNED_CHANGE_ORDER, signedRootForJob } from "../services/invoiceGroup";
 import { logSystemEvent } from "../services/systemEvents";
 import { emitHubEventSafe } from "../services/hubEvents";
@@ -960,11 +960,17 @@ healthRecordTechRouter.post("/visits/:visitId/email-payment-request", asyncHandl
   // (voided after the fee went on). The deposit pay link is closed, so the email would send the
   // customer to a dead end — refused here in the server's words, not only greyed on the screen.
   if (financingInProgress(summary)) {
-    res.status(409).json({ success: false, error: { code: "financing_in_progress", message: `${FINANCING_IN_PROGRESS} — the deposit pay link is closed. The office removes the financing fee (with a reason) to collect the deposit again.` } });
+    res.status(409).json({ success: false, error: { code: "financing_in_progress", message: `${FINANCING_IN_PROGRESS} — the deposit pay link is closed. The office removes the financing verification (with a reason) to collect the deposit again.` } });
     return;
   }
   const { sendDepositRequestEmail } = await import("../services/paymentReceipts");
-  await sendDepositRequestEmail(prisma, est.id, publicBaseUrl());
+  // The deposit request FOLLOWS the customer's financing choice (Kyle, 2026-11-28): one who chose no deposit is not asked for one,
+  // and the service says so - the screen reads that, instead of being told a request went that did not.
+  const sentDeposit = await sendDepositRequestEmail(prisma, est.id, publicBaseUrl());
+  if (!sentDeposit.ok) {
+    res.status(409).json({ success: false, error: { code: "not_sent", message: sentDeposit.reason } });
+    return;
+  }
   res.json({ success: true, data: { ok: true, to: est.customerEmail, amount: Math.round((summary.depositDue - summary.depositPaid) * 100) / 100 } });
 }));
 
@@ -2216,6 +2222,8 @@ healthRecordTechRouter.get("/visits/:visitId/payment-info", asyncHandler(async (
   if (!est) { res.json({ success: true, data: null }); return; }
   const origin = `${req.protocol}://${req.get("host")}`;
   const summary = await paymentSummary(prisma, est.id, origin);
+  const financingOpen = Boolean(summary && !summary.financingFee && !summary.paidInFull);
+  const financingOpts = financingOpen ? await financingOptionsFor(prisma, est.id) : null;
   res.json({
     success: true,
     data: summary
@@ -2264,7 +2272,7 @@ healthRecordTechRouter.get("/visits/:visitId/payment-info", asyncHandler(async (
           (review finding, 2026-10-09).
         */
         financing: financingInProgress(summary)
-          ? { planNumber: summary.financingFee!.planNumber, planDescription: summary.financingFee!.planDescription, fee: summary.financingFee!.fee, reason: FINANCING_IN_PROGRESS }
+          ? { planNumber: summary.financingFee!.planNumber, planDescription: summary.financingFee!.planDescription, fee: summary.financingFee!.fee, depositDiscount: summary.financingFee!.depositDiscount, reason: FINANCING_IN_PROGRESS }
           : null,
         /*
           WHY FINANCING CANNOT START YET (Kyle, 2026-10-08, decision 8; Phase 6 Unit 6C). The 1/3
@@ -2275,9 +2283,115 @@ healthRecordTechRouter.get("/visits/:visitId/payment-info", asyncHandler(async (
           above takes over) and when the invoice is paid. Additive, so an older PWA build ignores it.
         */
         financingBlocked: summary.financingFee || summary.paidInFull ? null : financingBlockedReason(summary),
+        /*
+          WHERE THE FINANCING STANDS (Kyle, 2026-11-28, Tier 4): the customer's choice from their own
+          estimate page, then the verification - the same sentence the office's screens print. And the
+          plans (number and description only - never a rate) the "Verify financing" form offers. Both
+          additive, so an older PWA build ignores them.
+        */
+        financingStatus: summary.financingStatus,
+        // Each plan's finished figures per option (dollars - the fee, the 3%, what would be run on
+        // Synchrony; never a rate) and why "with deposit" is not available yet, so the form greys that
+        // option with the SAME sentence the CRM card shows (financingOptionsFor is the one source).
+        financingPlans: financingOpen ? financingOpts!.options : [],
+        financingWithDepositBlocked: financingOpen ? financingOpts!.withDepositBlockedReason : null,
       }
       : null,
   });
+}));
+
+/**
+ * POST /health-record/visits/:visitId/financing/verify, /remove and /clear-choice - "Verify financing" and its exits,
+ * from the job site (Kyle, 2026-11-28). The customer stands at the panel with their Synchrony approval
+ * on their phone; the tech picks the option and plan and types the approval number. Assignment-gated
+ * like every tech route on a visit, and a THIN WRAPPER around the SAME services the CRM's card calls
+ * (services/financingFee.ts verifyFinancing / removeFinancingFee) - every rule (the deposit in for
+ * "with deposit", "Deposit required" switched off for "no deposit", the fee, the 3%, the reason on a
+ * removal) is in the service, none restated here. Acts on the visit's signed ROOT invoice.
+ */
+const verifyFinancingBody = z.object({
+  option: z.enum(["with_deposit", "no_deposit"]),
+  planNumber: z.string().trim().min(1).max(12),
+  approvalNumber: z.string().trim().min(1, "Type Synchrony's approval number to verify the financing.").max(60, "Keep the approval number under 60 characters."),
+});
+
+async function assignedRootForFinancing(req: TechRequest, res: express.Response): Promise<{ id: string; visitId: string } | null> {
+  const visitId = readParam(req, "visitId");
+  const assigned = await prisma.visitAssignment.findFirst({
+    where: { visitId, technicianId: req.technician!.id },
+    select: { id: true },
+  });
+  if (!assigned) {
+    res.status(403).json({ success: false, error: { code: "forbidden", message: "This visit is not assigned to you" } });
+    return null;
+  }
+  const est = await signedRootForJob(prisma, visitId);
+  if (!est) {
+    res.status(404).json({ success: false, error: { code: "not_found", message: "No signed estimate on this visit yet — nothing to finance." } });
+    return null;
+  }
+  return { id: est.id, visitId };
+}
+
+healthRecordTechRouter.post("/visits/:visitId/financing/verify", asyncHandler(async (req: TechRequest, res) => {
+  const root = await assignedRootForFinancing(req, res);
+  if (!root) return;
+  const body = verifyFinancingBody.safeParse(req.body ?? {});
+  if (!body.success) {
+    res.status(400).json({ success: false, error: { code: "invalid", message: body.error.issues[0]?.message ?? "Check the option, the plan and the approval number." } });
+    return;
+  }
+  try {
+    const fee = await verifyFinancing(prisma, root.id, body.data, `tech:${req.technician!.id}`);
+    res.status(201).json({ success: true, data: { planNumber: fee.planNumber, approvalNumber: fee.approvalNumber } });
+  } catch (err) {
+    if (err instanceof FinancingFeeError) {
+      res.status(err.statusCode).json({ success: false, error: { code: "financing_refused", message: err.message } });
+      return;
+    }
+    throw err;
+  }
+}));
+
+healthRecordTechRouter.post("/visits/:visitId/financing/clear-choice", asyncHandler(async (req: TechRequest, res) => {
+  const root = await assignedRootForFinancing(req, res);
+  if (!root) return;
+  try {
+    await clearFinancingChoice(prisma, root.id, `tech:${req.technician!.id}`);
+    res.json({ success: true, data: { ok: true } });
+  } catch (err) {
+    if (err instanceof FinancingFeeError) {
+      res.status(err.statusCode).json({ success: false, error: { code: "financing_refused", message: err.message } });
+      return;
+    }
+    throw err;
+  }
+}));
+
+healthRecordTechRouter.post("/visits/:visitId/financing/remove", asyncHandler(async (req: TechRequest, res) => {
+  const root = await assignedRootForFinancing(req, res);
+  if (!root) return;
+  const body = z.object({ reason: z.string().trim().min(1, "Say why the verification is being removed.").max(300) }).safeParse(req.body ?? {});
+  if (!body.success) {
+    res.status(400).json({ success: false, error: { code: "invalid", message: body.error.issues[0]?.message ?? "Say why the verification is being removed." } });
+    return;
+  }
+  const { activeFinancingFeeFor } = await import("../services/financingFee");
+  const live = await activeFinancingFeeFor(prisma, [root.id]);
+  if (!live) {
+    res.status(409).json({ success: false, error: { code: "financing_refused", message: "Financing is not verified on this invoice." } });
+    return;
+  }
+  try {
+    await removeFinancingFee(prisma, live.id, body.data.reason, `tech:${req.technician!.id}`);
+    res.json({ success: true, data: { ok: true } });
+  } catch (err) {
+    if (err instanceof FinancingFeeError) {
+      res.status(err.statusCode).json({ success: false, error: { code: "financing_refused", message: err.message } });
+      return;
+    }
+    throw err;
+  }
 }));
 
 /**

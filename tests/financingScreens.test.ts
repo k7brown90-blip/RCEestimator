@@ -26,14 +26,9 @@ import type { IssuedEstimateWithLines } from "../src/services/issuedEstimateServ
 import { DEFAULT_FINANCING_PLANS } from "../src/services/financingPlanDefaults";
 import { buildQuoteFinancing, financingFigures, type FinancingPlan } from "../shared/financing";
 import {
-  FINANCING_DEPOSIT_STILL_DUE,
-  FINANCING_LINK_DEPOSIT_SENTENCE,
-  FINANCING_SHEET_NOTE,
   breakdownRows,
   cheapestSelection,
-  financingDepositLine,
   financingOffersFor,
-  financingSheetNote,
   fromLine,
   monthlyLabel,
   planTitle,
@@ -122,11 +117,10 @@ describe("shared/financingDisplay - what a plan card says", () => {
     expect(o).toEqual(financingFigures(DEFAULT_FINANCING_PLANS[0], 1_000_000));
   });
 
-  it("a card's three labelled lines: deposit, the fee as its OWN line naming the plan, amount financed", () => {
-    const rows = breakdownRows({ planNumber: "965", deposit: 3000, fee: 183, financed: 6183 });
+  it("a card's two labelled lines: deposit and amount financed - NO fee line (Kyle, 2026-11-28, \"Remove from customer view\")", () => {
+    const rows = breakdownRows({ deposit: 3000, financed: 6183 });
     expect(rows).toEqual([
       { key: "deposit", label: "Deposit (one third, paid up front)", value: "$3000.00" },
-      { key: "fee", label: "Financing fee — Plan 965", value: "$183.00" },
       { key: "financed", label: "Amount financed", value: "$6183.00" },
     ]);
   });
@@ -155,7 +149,7 @@ describe("shared/financingDisplay - what a plan card says", () => {
   });
 
   it("the rendered strings never carry a rate: the types hold none and the output names none", () => {
-    const text = JSON.stringify(fin) + monthlyLabel("reduced_apr") + breakdownRows({ planNumber: "965", deposit: 1, fee: 1, financed: 1 }).map((r) => r.label).join();
+    const text = JSON.stringify(fin) + monthlyLabel("reduced_apr") + breakdownRows({ deposit: 1, financed: 1 }).map((r) => r.label).join();
     expect(text).not.toMatch(/discountRate|discount rate/i);
     for (const v of SECRET_RATES) expect(text).not.toContain(String(v));
   });
@@ -197,9 +191,11 @@ describe("/e/:token - the plan cards", () => {
       const card = html.slice(html.indexOf(`data-plan="${p.planNumber}"`), html.indexOf("</details>", html.indexOf(`data-plan="${p.planNumber}"`)));
       expect(card).toContain(`data-fin="monthly">${wholeDollars(f.monthly)}/mo<`);
       expect(card).toContain(`data-fin="deposit">$${f.deposit.toFixed(2)}<`);
-      expect(card).toContain(`data-fin="fee">$${f.fee.toFixed(2)}<`);
+      // Kyle, 2026-11-28, "Remove from customer view": no fee cell and no fee amount on a card.
+      expect(card).not.toContain('data-fin="fee"');
+      expect(card).not.toContain(`$${f.fee.toFixed(2)}`);
       expect(card).toContain(`data-fin="financed">$${f.financed.toFixed(2)}<`);
-      expect(card).toContain(`Financing fee — Plan ${p.planNumber}`);
+      expect(card).not.toMatch(/financing fee/i);
       expect(card).toContain("Deposit (one third, paid up front)");
       expect(card).toContain("Amount financed");
       expect(card).toContain(escapeHtml(termLine(p)));
@@ -237,17 +233,20 @@ describe("/e/:token - the plan cards", () => {
     expect(script).not.toMatch(/discountRate|paymentFactor/);
     // The embedded table has finished dollar figures only.
     const fin = embedded<{ plans: Array<Record<string, unknown>>; bySelection: Record<string, { offers: Array<Record<string, unknown>> }> }>(html, "financing");
-    expect(Object.keys(fin.bySelection["A+B+C"].offers[0]).sort()).toEqual(["deposit", "fee", "financed", "monthly", "planNumber"]);
+    expect(Object.keys(fin.bySelection["A+B+C"].offers[0]).sort()).toEqual(["deposit", "financed", "monthly", "planNumber"]); // no per-offer fee in the page source either (Kyle, 2026-11-28)
     expect(Object.keys(fin.plans[0]).sort()).toEqual(["apr", "description", "disclosure", "months", "planNumber", "type"]);
   });
 
   it("the block is a <details>, so it opens with scripts off, and it does not print", () => {
     expect(html).toContain('<details class="fin" id="finBlock"');
-    expect(html).toMatch(/\.printbar,\.sign,\.fin\{display:none !important;\}/);
+    // 2026-11-28: the "Finance this project" choice panel (.fchoice) does not print either.
+    expect(html).toMatch(/\.printbar,\.sign,\.fin,\.fchoice\{display:none !important;\}/);
   });
 
-  it("nothing on the page records or asks for a plan choice", () => {
-    expect(html).not.toMatch(/name="plan|planChoice|choose (a|your) plan|select (a|your) plan/i);
+  it("the plan CARDS record and ask for nothing - the choice lives in its own 'Finance this project' panel (Kyle, 2026-11-28)", () => {
+    const cards = html.slice(html.indexOf('id="finBlock"'), html.indexOf('id="finance"'));
+    expect(cards.length).toBeGreaterThan(500); // paired: the cards were found
+    expect(cards).not.toMatch(/name="plan|planChoice|choose (a|your) plan|select (a|your) plan|<form|<input/i);
   });
 });
 
@@ -255,7 +254,10 @@ describe("/e/:token - when there is no financing block", () => {
   it("a signed estimate shows none (the screen offers what can still be acted on)", () => {
     const html = renderEstimatePage(estimate({ signedAt: new Date("2026-08-21T10:00:00Z"), signerName: "A M", selectedOptions: ["A", "C"] }));
     expect(html).not.toContain('id="finBlock"');
-    expect(html).not.toContain("Synchrony");
+    // No plan cards and no "or from $X/mo" line. (The separate "Finance this project" choice panel IS
+    // offered on a signed page, so the financing-link email works after signing - Kyle, 2026-11-28.)
+    expect(html).not.toContain("with financing");
+    expect(html).toContain('id="finance"');
     expect(html).toContain("Accepted &amp; signed"); // paired: the page itself rendered
   });
 
@@ -326,67 +328,5 @@ describe("/e/:token - home-warranty coverage", () => {
     expect(from(covered)).toBeLessThan(from(base));
     const homeowner = Math.round((PAGE_TOTAL - 600) * 100);
     expect(from(covered)).toBe(Math.min(...plans().map((p) => financingFigures(p, homeowner).monthly)));
-  });
-});
-
-// ─── the deposit is still paid (Kyle, 2026-11-27) ─────────────────────────────────────────────
-
-describe("the words that say the deposit is still paid where financing is offered", () => {
-  it("the plan-card note, word for word, and the warranty variant says 'your share'", () => {
-    expect(FINANCING_SHEET_NOTE).toBe(
-      "Financing covers the balance after the one-third deposit. The deposit is still paid up front, before we schedule. Estimated monthly payments; nothing is chosen or recorded here.",
-    );
-    expect(financingSheetNote({})).toBe(FINANCING_SHEET_NOTE);
-    expect(financingSheetNote({ yourShare: 6000 })).toBe(
-      "Financing covers your share after the one-third deposit. The deposit is still paid up front, before we schedule. Estimated monthly payments; nothing is chosen or recorded here.",
-    );
-    // The old sentence said payments were on "the total shown"; they are worked on the balance after the deposit.
-    expect(FINANCING_SHEET_NOTE).not.toMatch(/total shown/);
-  });
-
-  it("the customer's page prints the note over the plan cards", () => {
-    const html = renderEstimatePage(estimate());
-    expect(html).toContain(`<p class="finnote">${FINANCING_SHEET_NOTE}</p>`);
-  });
-
-  it("the estimate email / PDF line: the amount when there is one, the same sentence without it for a price range", () => {
-    expect(financingDepositLine(2000)).toBe("Financing covers the balance. The one-third deposit of $2000.00 is still paid up front, before we schedule.");
-    expect(financingDepositLine(null)).toBe("Financing covers the balance. The one-third deposit is still paid up front, before we schedule.");
-    expect(financingDepositLine(0)).toBe(financingDepositLine(null));
-  });
-
-  it("the financing-link email sentence, word for word", () => {
-    expect(FINANCING_LINK_DEPOSIT_SENTENCE).toBe(
-      "Financing covers the balance after the one-third deposit. The deposit is still paid to Red Cedar Electric up front, before we schedule the work.",
-    );
-  });
-});
-
-describe("/e/:token - a signed estimate's deposit box", () => {
-  const signed = (over: Partial<Record<string, unknown>> = {}) =>
-    estimate({ signedAt: new Date("2026-08-21T10:00:00Z"), signerName: "A M", selectedOptions: ["A", "C"], ...over });
-  const deposit = (over: Partial<NonNullable<NonNullable<Parameters<typeof renderEstimatePage>[1]>["deposit"]>> = {}) => ({
-    due: 272.18, required: true, satisfied: false, paidInFull: false, payUrl: "https://example.test/pay/tok?type=deposit", ...over,
-  });
-
-  it("says the deposit is still due when financing is on offer on the estimate, beside the Pay your deposit button", () => {
-    const html = renderEstimatePage(signed(), { deposit: deposit() });
-    expect(html).toContain("Pay your deposit — $272.18"); // paired: the box rendered
-    expect(html).toContain(FINANCING_DEPOSIT_STILL_DUE);
-    expect(html).not.toContain('id="finBlock"'); // a signed page still offers no plan cards
-  });
-
-  it("says nothing about financing where none is offered, once the deposit is in, or when none is required", () => {
-    const none = renderEstimatePage(signed({ financingPlansJson: null }), { deposit: deposit() });
-    expect(none).toContain("Pay your deposit — $272.18");
-    expect(none).not.toContain("Paying the balance with financing");
-
-    const paid = renderEstimatePage(signed(), { deposit: deposit({ satisfied: true }) });
-    expect(paid).toContain("Deposit received");
-    expect(paid).not.toContain("Paying the balance with financing");
-
-    const notRequired = renderEstimatePage(signed(), { deposit: deposit({ required: false }) });
-    expect(notRequired).toContain("no deposit is needed");
-    expect(notRequired).not.toContain("Paying the balance with financing");
   });
 });

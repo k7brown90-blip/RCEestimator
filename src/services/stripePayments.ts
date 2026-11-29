@@ -31,7 +31,8 @@ import Stripe from "stripe";
 import type { PrismaClient } from "@prisma/client";
 import { logSystemEvent } from "./systemEvents";
 import { sendKyleNotificationEmail } from "./confirmationEmail";
-import { activeFinancingFeeFor, FINANCING_IN_PROGRESS, financingInProgress, type FinancingFeeView } from "./financingFee";
+import { feeBaseDrifted } from "../../shared/financingDisplay";
+import { activeFinancingFeeFor, FINANCING_IN_PROGRESS, financingInProgress, financingStatusFor, netFeeOf, type FinancingFeeView, type FinancingStatusView } from "./financingFee";
 import { BALANCE_DUE_TERMS } from "./paymentTerms";
 import { collectedOf, recordRefundEvent, recordRefundsFromCharge } from "./paymentRefunds";
 import { emitHubEventSafe } from "./hubEvents";
@@ -324,7 +325,9 @@ export interface PaymentSummary {
   totalPaid: number;
   /**
    * The homeowner's balance — WHAT IS OWED: billedTotal + the financing fee (when one is applied)
-   * − totalPaid. The fee is the one exception to "one price, every method" (Kyle, 2026-10-08) and
+   * − the "Deposit discount (3%)" that fee carries (2026-11-28) − totalPaid. The discount lives on the
+   * fee row and is subtracted HERE, never written as a Payment, so it closes the invoice to zero and
+   * no "collected" reader (they sum Payment rows) ever counts it. The fee is the one exception to "one price, every method" (Kyle, 2026-10-08) and
    * exists only on the Synchrony path: while it is applied the card paths are closed
    * (chargeableAmount refuses), so no card can ever be charged this figure. Once the Synchrony
    * payment (gross = this balance) is recorded, the invoice closes to zero.
@@ -334,9 +337,20 @@ export interface PaymentSummary {
   balanceBeforeFee: number;
   /**
    * The financing fee applied to this invoice (services/financingFee.ts), or null. Dollars, no
-   * rate. Shown as its own line everywhere the balance is shown.
+   * rate. The OFFICE sees it as its own line (CRM payment panel, the company PDF, the P&L); the
+   * customer never sees a fee line or the fee itemized - their copies read the balance as "Amount
+   * financed through Synchrony" with the fee inside it (Kyle, 2026-11-28, "Remove from customer
+   * view"). `drifted` = the balance before the fee no longer equals the balance the fee was worked
+   * on (shared/financingDisplay.ts feeBaseDrifted, the ONE test): the customer's "amount financed"
+   * wording switches off then, because the balance is no longer what Synchrony approved.
    */
-  financingFee: FinancingFeeView | null;
+  financingFee: (FinancingFeeView & { drifted: boolean }) | null;
+  /**
+   * Where the financing stands (Kyle, 2026-11-28, Tier 4): what the customer chose on their own estimate
+   * page until the office verifies it, then the verification. Null when nothing was chosen or verified.
+   * Dates and words only — no rate, no fee.
+   */
+  financingStatus: FinancingStatusView | null;
   depositSatisfied: boolean;
   /** The HOMEOWNER is paid up (balance ≤ $0.01). The warranty share may still be open. */
   paidInFull: boolean;
@@ -460,9 +474,11 @@ export async function paymentSummary(
   // The financing fee (Kyle, 2026-10-08; services/financingFee.ts): its own record on the root,
   // never in billedTotal or depositDue — a third of the documents, never of the fee. What is
   // OWED is the documents plus the fee; the Synchrony payment is recorded gross against it.
-  const financingFee = await activeFinancingFeeFor(prisma, group.ids);
+  const feeView = await activeFinancingFeeFor(prisma, group.ids);
   const balanceBeforeFee = round2(billedTotal - totalPaid);
-  const homeownerBalance = round2(billedTotal + (financingFee?.fee ?? 0) - totalPaid);
+  const financingFee = feeView ? { ...feeView, drifted: feeBaseDrifted(feeView.feeBase, balanceBeforeFee) } : null;
+  const homeownerBalance = round2(billedTotal + (financingFee ? netFeeOf(financingFee) : 0) - totalPaid);
+  const financingStatus = await financingStatusFor(prisma, est.id, financingFee);
   const warranty = coverage
     ? {
       covered: coverage.applied,
@@ -487,6 +503,7 @@ export async function paymentSummary(
     balance: homeownerBalance,
     balanceBeforeFee,
     financingFee,
+    financingStatus,
     // Any money at or past the deposit satisfies the gate — a customer who paid
     // in full up front did not fail to pay a deposit. No deposit required
     // (depositDue 0) satisfies it outright: nothing gates scheduling.

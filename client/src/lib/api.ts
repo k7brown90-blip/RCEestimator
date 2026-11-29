@@ -114,7 +114,8 @@ import type {
   WeekSchedule,
 } from "./types";
 import type { DraftOptionSet } from "../../../shared/estimateOptions";
-import type { FinancingPlan } from "../../../shared/financing";
+import type { FinancingChoiceOption, FinancingPlan } from "../../../shared/financing";
+import type { FinancingStatus } from "../../../shared/financingDisplay";
 import type { QuoteRange } from "../../../shared/quoteMoney";
 import type { NotPlacedScope } from "../../../shared/suggestedLines";
 import type { CompletionEntryBody, CompletionLinesResponse, CompletionLineView, ReceiptReportOption } from "../../../shared/jobCompletion";
@@ -321,6 +322,8 @@ export interface AwaitingDepositJob {
   jobType: string | null;
   purpose: string | null;
   estimateNumber: string;
+  /** The customer's financing choice or the office's verification (Kyle, 2026-11-28, Tier 4); null when they have chosen nothing. */
+  financing?: FinancingStatus | null;
 }
 
 export interface NextStepJob {
@@ -414,6 +417,11 @@ export interface PaymentInfo {
    * against it, so it can only come off by voiding that payment.
    */
   financingFee?: FinancingFeeView | null;
+  /**
+   * Where the job's financing stands (Kyle, 2026-11-28, Tier 4): the customer's choice until the
+   * office verifies it, then the verification. Null when nothing was chosen or verified.
+   */
+  financingStatus?: FinancingStatus | null;
   depositSatisfied: boolean;
   /** The HOMEOWNER is paid up; the warranty share may still be open (Kyle, 2026-09-10). */
   paidInFull: boolean;
@@ -474,17 +482,34 @@ export interface FinancingFeeView {
   appliedAt: string;
   locked: boolean;
   lockedByPaymentId: string | null;
+  /** Kyle, 2026-11-28: the option the office verified, the Synchrony approval number, who and when. Null on a fee that predates them. */
+  option?: FinancingChoiceOption | null;
+  approvalNumber?: string | null;
+  verifiedAt?: string | null;
+  verifiedBy?: string | null;
+  /** The "Deposit discount (3%)" taken off with the deposit option, dollars; 0 otherwise. */
+  depositDiscount?: number;
 }
 
-/** What "Pay balance with Synchrony" shows: each plan's fee on the balance after the deposit. */
+/** What "Verify financing" shows: the customer's choice, and each plan's figures for each option. */
 export interface FinancingOptions {
   estimateId: string;
   number: string;
+  /** What remains owing before any fee - the figure the fee is worked on. */
   balance: number;
-  /** Why no fee can be added right now (deposit not collected, paid in full, fee already on) — null when it can. */
+  /** Why financing cannot be verified at all right now (paid in full, already verified) - null when it can. */
   blockedReason: string | null;
+  /** Why "with deposit" cannot be verified yet (the deposit is not collected) - null when it can. The no-deposit option never waits on this. */
+  withDepositBlockedReason: string | null;
   applied: FinancingFeeView | null;
-  options: { planNumber: string; description: string; fee: number; financed: number }[];
+  /** The customer's choice (or the office's), prefilled into the form. */
+  choice: FinancingStatus | null;
+  options: {
+    planNumber: string;
+    description: string;
+    withDeposit: { fee: number; discount: number; financed: number };
+    noDeposit: { fee: number; financed: number };
+  }[];
 }
 
 export interface PaymentRow {
@@ -2007,10 +2032,16 @@ export const api = {
   /** "Pay balance with Synchrony": the balance after the deposit and each plan's fee on it. */
   financingOptions: (estimateId: string) =>
     request<FinancingOptions>(`/financials/financing-fees/options?estimateId=${encodeURIComponent(estimateId)}`),
-  /** "Add the financing fee" for a plan. Refused with the reason when the 1/3 deposit is not in. */
-  addFinancingFee: (estimateId: string, planNumber: string) =>
-    request<FinancingFeeView>("/financials/financing-fees", { method: "POST", body: JSON.stringify({ estimateId, planNumber }) }),
-  /** "Remove financing fee" — reason required; refused once a Synchrony payment is recorded against it. */
+  /**
+   * "Verify financing" (Kyle, 2026-11-28): the option, the plan and Synchrony's approval number. With
+   * the deposit it is refused until the deposit is in; with no deposit it unticks "Deposit required".
+   */
+  verifyFinancing: (estimateId: string, input: { planNumber: string; option: FinancingChoiceOption; approvalNumber: string }) =>
+    request<FinancingFeeView>("/financials/financing-fees", { method: "POST", body: JSON.stringify({ estimateId, ...input }) }),
+  /** Clears the customer's financing choice from the invoice (the office's way out of it). Refused once financing is verified. */
+  clearFinancingChoice: (estimateId: string) =>
+    request<{ ok: true }>("/financials/financing-choice/clear", { method: "POST", body: JSON.stringify({ estimateId }) }),
+  /** "Remove verification" — reason required; refused once a Synchrony payment is recorded against it. */
   removeFinancingFee: (feeId: string, reason: string) =>
     request<{ ok: true; id: string; removedAt: string; removeReason: string }>(
       `/financials/financing-fees/${feeId}/remove`,

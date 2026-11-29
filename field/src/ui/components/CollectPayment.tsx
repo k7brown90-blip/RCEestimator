@@ -11,8 +11,13 @@
 
 import { useEffect, useState } from 'react'
 import QRCode from 'qrcode'
-import { emailFinancing, emailPaymentRequest, emailReviewRequest, fetchVisitPaymentInfo, type VisitPaymentInfo } from '../../lib/crmSync'
+import {
+  clearVisitFinancingChoice, emailFinancing, emailPaymentRequest, emailReviewRequest, fetchVisitPaymentInfo, removeVisitFinancing, verifyVisitFinancing,
+  type VisitPaymentInfo,
+} from '../../lib/crmSync'
 import { GOOGLE_REVIEW_URL } from '../../../../shared/reviewRequestUrl'
+import type { FinancingChoiceOption } from '../../../../shared/financing'
+import { FINANCING_CHOICE_LABEL, FINANCING_NO_DEPOSIT_CHOSEN, financingStatusLine } from '../../../../shared/financingDisplay'
 
 /**
  * Which of the three collection states the screen is in (Phase 6 Unit 6A, 2026-10-09). Pure, so
@@ -40,8 +45,13 @@ export function FinancingInProgress({ info }: { info: Pick<VisitPaymentInfo, 'ba
       <p>
         Financing fee — Plan {info.financing.planNumber}: <b>${info.financing.fee.toFixed(2)}</b>
       </p>
+      {info.financing.depositDiscount ? (
+        <p>
+          Deposit discount (3%): <b>−${info.financing.depositDiscount.toFixed(2)}</b>
+        </p>
+      ) : null}
       <p>
-        Balance (fee included): <b>${info.balance.toFixed(2)}</b>
+        Balance (fee {info.financing.depositDiscount ? 'and discount ' : ''}included): <b>${info.balance.toFixed(2)}</b>
       </p>
       <p className="text-amber-200">{info.financing.reason}.</p>
       <p className="text-[10px] text-slate-500">
@@ -64,6 +74,251 @@ export function FinancingBlockedNote({ info }: { info: Pick<VisitPaymentInfo, 'f
     <p className="rounded-lg bg-slate-900/60 p-2 text-[11px] text-amber-200">
       Financing: {info.financingBlocked}
     </p>
+  )
+}
+
+/**
+ * WHERE THE FINANCING STANDS (Kyle, 2026-11-28, Tier 4): what the customer chose on their own
+ * estimate page, then the verification - "Financing chosen — with deposit — Plan 965 — not verified".
+ * Read-only; nothing when nothing was chosen. The same sentence the office's screens print.
+ */
+export function FinancingStatusLine({ info }: { info: Pick<VisitPaymentInfo, 'financingStatus'> }) {
+  if (!info.financingStatus) return null
+  return (
+    <p className="rounded-lg bg-slate-900/60 p-2 text-[11px] font-medium text-sky-200" data-testid="financing-status">
+      {financingStatusLine(info.financingStatus)}
+    </p>
+  )
+}
+
+/**
+ * Why "Save verification" is greyed (the words are shown beside it), or null when it can be pressed. The
+ * CRM card's own sentences: no plan switched on; no option; "with deposit" while the deposit is not in
+ * ("Collect the deposit first, or switch to no deposit."); no approval number.
+ */
+export function verifyFinancingMissing(
+  info: Pick<VisitPaymentInfo, 'financingPlans' | 'financingWithDepositBlocked'>,
+  option: FinancingChoiceOption | null,
+  approval: string,
+): string | null {
+  if ((info.financingPlans ?? []).length === 0) return 'No financing plan is switched on for this estimate.'
+  if (!option) return 'Pick with deposit or no deposit.'
+  if (option === 'with_deposit' && info.financingWithDepositBlocked) return info.financingWithDepositBlocked
+  if (!approval.trim()) return "Type Synchrony's approval number first."
+  return null
+}
+
+/**
+ * The customer chose "No Deposit — Finance Full Balance" and it is not verified yet: no deposit request is
+ * sent (the server refuses it), so the button is greyed with the reason instead of refused after the tap.
+ */
+export function noDepositChosenReason(info: Pick<VisitPaymentInfo, 'depositSatisfied' | 'financingStatus'>): string | null {
+  return !info.depositSatisfied && info.financingStatus?.option === 'no_deposit' && !info.financingStatus.verified
+    ? FINANCING_NO_DEPOSIT_CHOSEN
+    : null
+}
+
+const OPTIONS: FinancingChoiceOption[] = ['with_deposit', 'no_deposit']
+
+/**
+ * "VERIFY FINANCING" ON SITE (Kyle, 2026-11-28: "We need a verificaton of their financing and of
+ * deposit paid with that option chosen and what plan they picked" - "Synchrony approval number").
+ * The customer is at the panel with their approval on their phone: the tech picks the option and the
+ * plan (prefilled from what the customer chose on their estimate page) and types the approval number,
+ * and the SAME server verification the office's card runs applies the fee. The server decides - with
+ * the deposit it refuses until the deposit is in, and says so here in its own words.
+ */
+export function VerifyFinancing({ visitId, info, onDone }: {
+  visitId: string
+  info: Pick<VisitPaymentInfo, 'financingStatus' | 'financingPlans' | 'financingWithDepositBlocked' | 'paidInFull' | 'financing'>
+  onDone: () => void
+}) {
+  const [open, setOpen] = useState(false)
+  const [pickedOption, setPickedOption] = useState<FinancingChoiceOption | null>(null)
+  const [pickedPlan, setPickedPlan] = useState<string | null>(null)
+  const [approval, setApproval] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const [clearing, setClearing] = useState(false)
+  const plans = info.financingPlans ?? []
+  // Once financing is verified (even with the Synchrony payment recorded and money still owed) this form has
+  // nothing to do: the status line says so, and "Remove verification" is the exit while it can be removed.
+  if (info.paidInFull || info.financing || info.financingStatus?.verified) return null
+  const option = pickedOption ?? info.financingStatus?.option ?? null
+  const planNumber = pickedPlan ?? info.financingStatus?.planNumber ?? plans[0]?.planNumber ?? null
+  const approvalTrimmed = approval.trim()
+  const chosenPlan = plans.find((p) => p.planNumber === planNumber) ?? null
+  // The CRM card's own sentence: with deposit is greyed, with the reason, until the deposit is in.
+  const missing = verifyFinancingMissing(info, option, approvalTrimmed)
+  const figures = option === 'with_deposit' ? chosenPlan?.withDeposit : option === 'no_deposit' ? chosenPlan?.noDeposit : undefined
+
+  const clearChoice = async () => {
+    setClearing(true)
+    setError(null)
+    try {
+      await clearVisitFinancingChoice(visitId)
+      onDone()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setClearing(false)
+    }
+  }
+
+  const save = async () => {
+    if (!option || !planNumber) return
+    setSaving(true)
+    setError(null)
+    try {
+      await verifyVisitFinancing(visitId, { option, planNumber, approvalNumber: approvalTrimmed })
+      setOpen(false)
+      setApproval('')
+      setPickedOption(null)
+      setPickedPlan(null)
+      onDone()
+    } catch (err) {
+      // The server's refusal (the deposit is not in, a balance changed) is readable text; shown as-is.
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div className="space-y-2">
+      <button
+        type="button"
+        onClick={() => { setOpen((v) => !v); setError(null) }}
+        className="w-full rounded-lg border border-sky-700 bg-sky-950/40 p-2 text-xs font-medium text-sky-200"
+      >
+        {open ? 'Cancel verification' : 'Verify financing'}
+      </button>
+      {open && (
+        <div className="space-y-2 rounded-lg bg-slate-900/60 p-2 text-xs text-slate-200">
+          <fieldset className="space-y-1">
+            <legend className="text-[11px] text-slate-400">What the customer chose</legend>
+            {OPTIONS.map((o) => (
+              <label key={o} className="flex items-center gap-2">
+                <input type="radio" name="field-financing-option" value={o} checked={option === o} onChange={() => setPickedOption(o)} />
+                <span>{FINANCING_CHOICE_LABEL[o]}</span>
+              </label>
+            ))}
+          </fieldset>
+          <label className="flex items-center gap-2">
+            <span>Plan</span>
+            <select
+              className="flex-1 rounded border border-slate-600 bg-slate-950 p-1"
+              aria-label="Synchrony plan"
+              value={planNumber ?? ''}
+              onChange={(e) => setPickedPlan(e.target.value)}
+            >
+              {plans.map((p) => <option key={p.planNumber} value={p.planNumber}>Plan {p.planNumber} — {p.description}</option>)}
+            </select>
+          </label>
+          {figures && (
+            <p>
+              Financing fee — Plan {planNumber}: <b>${figures.fee.toFixed(2)}</b>
+              {option === 'with_deposit' && chosenPlan?.withDeposit && chosenPlan.withDeposit.discount > 0 && (
+                <> · Deposit discount (3%): <b>−${chosenPlan.withDeposit.discount.toFixed(2)}</b></>
+              )}
+              {' · '}To run on Synchrony: <b>${figures.financed.toFixed(2)}</b>
+            </p>
+          )}
+          <input
+            className="w-full rounded border border-slate-600 bg-slate-950 p-2"
+            placeholder="Synchrony approval #"
+            aria-label="Synchrony approval number"
+            maxLength={60}
+            value={approval}
+            onChange={(e) => setApproval(e.target.value)}
+          />
+          <button
+            type="button"
+            disabled={saving || Boolean(missing)}
+            title={missing ?? undefined}
+            onClick={() => void save()}
+            className="w-full rounded-lg bg-sky-600 p-2 text-xs font-medium text-white disabled:opacity-40"
+          >
+            {saving ? 'Saving…' : 'Save verification'}
+          </button>
+          {missing && <p className="text-[11px] text-amber-200">{missing}</p>}
+          {info.financingStatus && !info.financingStatus.verified && (
+            <button
+              type="button"
+              disabled={clearing}
+              onClick={() => void clearChoice()}
+              className="w-full rounded-lg border border-slate-600 p-2 text-xs text-slate-200 disabled:opacity-40"
+            >
+              {clearing ? 'Clearing…' : "Clear the customer's choice"}
+            </button>
+          )}
+          {error && <p className="rounded bg-red-950/60 p-2 text-xs text-red-200">{error}</p>}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/**
+ * THE EXIT FOR THE VERIFICATION (standing rule: nothing the app creates is permanent): "Remove
+ * verification" with a reason, on the screen that created it. The record is kept; a "Deposit
+ * required" tick the verification took off goes back on. Refused by the server once a Synchrony
+ * payment is recorded against it (the office voids that payment first).
+ */
+export function RemoveFinancingVerification({ visitId, onDone }: { visitId: string; onDone: () => void }) {
+  const [open, setOpen] = useState(false)
+  const [reason, setReason] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const remove = async () => {
+    setSaving(true)
+    setError(null)
+    try {
+      await removeVisitFinancing(visitId, reason.trim())
+      setOpen(false)
+      setReason('')
+      onDone()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div className="space-y-2">
+      <button
+        type="button"
+        onClick={() => { setOpen((v) => !v); setError(null) }}
+        className="w-full rounded-lg border border-slate-600 p-2 text-xs text-slate-200"
+      >
+        {open ? 'Cancel' : 'Remove verification'}
+      </button>
+      {open && (
+        <div className="space-y-2 rounded-lg bg-slate-900/60 p-2 text-xs text-slate-200">
+          <input
+            className="w-full rounded border border-slate-600 bg-slate-950 p-2"
+            placeholder="Why is it being removed? (required)"
+            aria-label="Reason for removing the verification"
+            maxLength={300}
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+          />
+          <button
+            type="button"
+            disabled={saving || !reason.trim()}
+            title={!reason.trim() ? 'Say why the verification is being removed' : undefined}
+            onClick={() => void remove()}
+            className="w-full rounded-lg bg-slate-600 p-2 text-xs font-medium text-white disabled:opacity-40"
+          >
+            {saving ? 'Removing…' : 'Remove it'}
+          </button>
+          {error && <p className="rounded bg-red-950/60 p-2 text-xs text-red-200">{error}</p>}
+        </div>
+      )}
+    </div>
   )
 }
 
@@ -196,6 +451,7 @@ export function CollectPayment({ visitId, startOpen = false, blockedReason = nul
     )
   }
 
+  const noDepositChosen = info && info !== 'none' ? noDepositChosenReason(info) !== null : false
   return (
     <div className="space-y-2 rounded-lg border border-emerald-800 bg-emerald-950/30 p-3">
       <div className="flex items-center justify-between">
@@ -320,7 +576,11 @@ export function CollectPayment({ visitId, startOpen = false, blockedReason = nul
               ✓ Paid in full — nothing to collect.
             </p>
           ) : collectionModeFor(info) === 'financing' ? (
-            <FinancingInProgress info={info} />
+            <>
+              <FinancingStatusLine info={info} />
+              <FinancingInProgress info={info} />
+              <RemoveFinancingVerification visitId={visitId} onDone={() => void load()} />
+            </>
           ) : (
             <>
               <div className="rounded-lg bg-white p-2 text-center">
@@ -361,7 +621,8 @@ export function CollectPayment({ visitId, startOpen = false, blockedReason = nul
               </div>
               <button
                 type="button"
-                disabled={emailState === 'sending'}
+                disabled={emailState === 'sending' || noDepositChosen}
+                title={noDepositChosen ? FINANCING_NO_DEPOSIT_CHOSEN : undefined}
                 onClick={() => void sendBill(info.depositSatisfied ? 'balance' : 'deposit')}
                 className="w-full rounded-lg border border-emerald-700 bg-emerald-950/40 p-2 text-xs font-medium text-emerald-200 disabled:opacity-50"
               >
@@ -373,10 +634,13 @@ export function CollectPayment({ visitId, startOpen = false, blockedReason = nul
                     ? `📧 Email invoice ${info.number} instead — $${info.balance.toFixed(2)} due`
                     : '📧 Email the deposit request instead'}
               </button>
+              {noDepositChosen && <p className="text-[11px] text-amber-200">{FINANCING_NO_DEPOSIT_CHOSEN}</p>}
               {emailState !== 'idle' && emailState !== 'sending' && (
                 <p className="rounded bg-emerald-900/50 p-2 text-xs text-emerald-200">{emailState}</p>
               )}
               <FinancingBlockedNote info={info} />
+              <FinancingStatusLine info={info} />
+              <VerifyFinancing visitId={visitId} info={info} onDone={() => void load()} />
               <p className="text-[10px] text-slate-500">
                 Tap refresh after they pay — the paid mark comes from the office record, live.
               </p>

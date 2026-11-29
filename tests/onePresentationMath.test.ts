@@ -438,7 +438,8 @@ describe("one draft, three doors: the financing figures are the same everywhere"
     const html = (await request(app).get(`/e/${row.token}`)).text;
     const m = html.match(/var financing = (.*);\r?\n/);
     expect(m, "the customer's page carries its financing table").not.toBeNull();
-    expect(JSON.parse(m![1])).toEqual(crm.financing);
+    // Kyle, 2026-11-28, "Remove from customer view": the page's table is the same figures minus the per-offer fee.
+    expect(JSON.parse(m![1])).toEqual(JSON.parse(JSON.stringify(crm.financing, (k, v) => (k === "fee" ? undefined : v))));
     // ... and never the rate.
     expect(html).not.toMatch(/discountRate|paymentFactor/);
   });

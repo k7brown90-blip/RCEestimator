@@ -36,11 +36,20 @@ import { comboKey } from "./materialMarkupCap";
 import { discountLabel, programmeFor } from "./discounts";
 import { priceSelection } from "../../shared/quoteMoney";
 import { pricingFiguresFromIssued } from "./issuedPricingFigures";
-import { buildQuoteFinancing, type QuoteFinancing } from "../../shared/financing";
 import {
-  FINANCING_DEPOSIT_STILL_DUE,
+  buildQuoteFinancing,
+  buildQuoteFinancingChoices,
+  type FinancingChoiceOption,
+  type QuoteFinancing,
+  type QuoteFinancingChoices,
+} from "../../shared/financing";
+import {
+  FINANCING_CHOICE_LABEL,
+  FINANCING_CHOSEN_NO_DEPOSIT,
+  FINANCING_CHOSEN_WITH_DEPOSIT,
   FINANCING_SHEET_NOTE,
   breakdownRows,
+  financedBalanceLabel,
   financingOffersFor,
   fromLine,
   monthlyLabel,
@@ -144,6 +153,15 @@ function shell(title: string, inner: string): string {
   .fin .findisc summary{padding:8px 0;font-size:13px;font-weight:600;}
   .findisc p{font-size:12px;color:#444;margin:6px 0;}
   .foot{font-size:12px;color:#777;padding:18px 24px;border-top:1px solid #eee;}
+  .fchoice summary{cursor:pointer;font-weight:700;font-size:17px;color:#1a5c2e;}
+  .fchoice h3{margin:14px 0 4px;font-size:15px;color:#1a5c2e;}
+  .fchoice .fnote{font-size:13px;color:#555;margin:4px 0 8px;}
+  .fchoice .fsaved{font-size:14px;margin:8px 0;padding:8px 10px;border:1px solid #cfd8cf;border-radius:6px;background:#fff;}
+  .fchoice .frow{display:block;border:1px solid #d9d9d9;border-radius:6px;background:#fff;padding:10px 12px;margin:6px 0;cursor:pointer;font-size:14px;}
+  .fchoice .frow input{margin-right:8px;}
+  .fchoice .ffig{display:block;margin:4px 0 0 24px;color:#333;}
+  .fchoice .ffig b{color:#111;}
+  .fchoice button{margin-top:14px;width:100%;background:#1a5c2e;color:#fff;border:0;padding:15px;font-size:17px;font-weight:700;border-radius:6px;cursor:pointer;}
   .err{background:#fdecea;border:1px solid #f5c6c2;color:#8c1d18;border-radius:6px;
        padding:12px 14px;margin-bottom:14px;font-size:14px;}
   .printbar{padding:10px 24px;background:#f0f2f0;border-bottom:1px solid #e3e3e3;text-align:right;}
@@ -156,7 +174,7 @@ function shell(title: string, inner: string): string {
   @media print {
     body{background:#fff;}
     .wrap{max-width:none;}
-    .printbar,.sign,.fin{display:none !important;}
+    .printbar,.sign,.fin,.fchoice{display:none !important;}
     .head{-webkit-print-color-adjust:exact;print-color-adjust:exact;}
   }
 </style></head>
@@ -230,6 +248,8 @@ export function renderUnavailable(): string {
  */
 export interface RenderOpts {
   error?: string | null;
+  /** A refusal of the financing choice (POST /e/:token/finance), shown inside that panel, not above the signing block. */
+  financeError?: string | null;
   /**
    * Which door this render is being served through. (P028)
    *
@@ -274,11 +294,15 @@ export interface RenderOpts {
       /** What is owed — includes the financing fee below when one is applied (2026-10-09). */
       balance: number;
       /**
-       * The financing fee on the invoice, its own line (Kyle, 2026-10-08) — dollars and the plan
-       * number only. `locked` = the Synchrony payment is recorded (the fee is paid); until then the
-       * financing is IN PROGRESS and every card path on this page is closed (2026-10-09).
+       * The financing fee on the invoice — dollars and the plan number only. It is NOT printed as a
+       * line on this page (Kyle, 2026-11-28, "Remove from customer view"; it was its own line,
+       * 2026-10-08): the balance row reads "Amount financed through Synchrony" with the fee inside
+       * it. `locked` = the Synchrony payment is recorded (the fee is paid); until then the financing is
+       * IN PROGRESS and every card path on this page is closed (2026-10-09). `drifted` = the balance
+       * no longer equals what the fee was verified on (feeBaseDrifted), so the "amount financed" label
+       * is off and the row keeps its ordinary "Balance".
        */
-      financingFee?: { planNumber: string; fee: number; locked?: boolean } | null;
+      financingFee?: { planNumber: string; fee: number; locked?: boolean; depositDiscount?: number; drifted?: boolean } | null;
     } | null;
   } | null;
 }
@@ -297,6 +321,9 @@ function financingInProgressOn(deposit: RenderOpts["deposit"]): boolean {
 function invoiceSummaryBlock(deposit: RenderOpts["deposit"]): string {
   const inv = deposit?.invoice;
   if (!inv) return "";
+  // NO "Financing fee" ROW (Kyle, 2026-11-28, "Remove from customer view"; supersedes 2026-10-08): the
+  // balance row below still carries the fee and reads "Amount financed through Synchrony" while the
+  // fee is applied and unpaid - it prints whenever a fee is on, even with nothing paid yet.
   return `<div style="margin-top:14px;padding:12px 14px;border:1px solid #cfd8cf;border-radius:8px;background:#fafcfa;">
     <p style="font-size:14px;margin:0 0 6px;"><strong>Invoice ${escapeHtml(inv.number)}${inv.documents.length > 1 ? " now includes" : ""}</strong></p>
     <table style="width:100%;font-size:14px;border-collapse:collapse;">
@@ -304,9 +331,9 @@ function invoiceSummaryBlock(deposit: RenderOpts["deposit"]): string {
         `<tr><td style="padding:3px 0;color:#444;">${d.kind === "change_order" ? "Change order" : "Invoice"} ${escapeHtml(d.number)} — ${escapeHtml(d.title)}</td>
          <td style="text-align:right;padding:3px 0;">$${d.billedTotal.toFixed(2)}</td></tr>`).join("")}
       <tr style="border-top:1px solid #1a5c2e;"><td style="padding:4px 0;font-weight:600;">Invoice total</td><td style="text-align:right;padding:4px 0;font-weight:600;">$${inv.billedTotal.toFixed(2)}</td></tr>
-      ${inv.financingFee ? `<tr><td style="padding:3px 0;color:#444;">Financing fee — Plan ${escapeHtml(inv.financingFee.planNumber)}</td><td style="text-align:right;padding:3px 0;">$${inv.financingFee.fee.toFixed(2)}</td></tr>` : ""}
-      ${inv.totalPaid > 0 ? `<tr><td style="padding:3px 0;color:#444;">Paid to date</td><td style="text-align:right;padding:3px 0;">$${inv.totalPaid.toFixed(2)}</td></tr>
-      <tr><td style="padding:3px 0;font-weight:600;">Balance</td><td style="text-align:right;padding:3px 0;font-weight:600;">$${inv.balance.toFixed(2)}</td></tr>` : ""}
+      ${inv.financingFee && (inv.financingFee.depositDiscount ?? 0) > 0 ? `<tr><td style="padding:3px 0;color:#1a5c2e;">Deposit discount (3%)</td><td style="text-align:right;padding:3px 0;color:#1a5c2e;">&minus;$${(inv.financingFee.depositDiscount ?? 0).toFixed(2)}</td></tr>` : ""}
+      ${inv.totalPaid > 0 ? `<tr><td style="padding:3px 0;color:#444;">Paid to date</td><td style="text-align:right;padding:3px 0;">$${inv.totalPaid.toFixed(2)}</td></tr>` : ""}
+      ${inv.totalPaid > 0 || inv.financingFee ? `<tr><td style="padding:3px 0;font-weight:600;">${escapeHtml(financedBalanceLabel(inv.financingFee) ?? "Balance")}</td><td style="text-align:right;padding:3px 0;font-weight:600;">$${inv.balance.toFixed(2)}</td></tr>` : ""}
     </table>
   </div>`;
 }
@@ -476,7 +503,7 @@ export function renderEstimatePage(
 
   /*
     ── SYNCHRONY FINANCING FIGURES (2026-10-08, one estimating system, Phase 5) ───────────────
-    For every combination the customer could tick: the deposit, the financing fee, the amount
+    For every combination the customer could tick: the deposit, the amount
     financed and the monthly payment of each plan, worked out HERE by the one shared calculator
     (shared/financing.ts) from the plans FROZEN onto this estimate at issue - never from today's
     Settings, so a rate change cannot restate a quote already sent. The page is handed FINISHED
@@ -494,7 +521,9 @@ export function renderEstimatePage(
     return buildQuoteFinancing(plans, totals, warranty ? warranty.coveredAmount : 0);
   })();
   // Embedded in a <script>: a "<" in Settings-typed disclosure text must never close the tag.
-  const financingJson = JSON.stringify(financing).replace(/</g, "\\u003c");
+  // The per-offer `fee` is dropped from the page source too (Kyle, 2026-11-28, "Remove from customer view"):
+  // no cell prints it any more, and the amount financed already carries it.
+  const financingJson = JSON.stringify(financing, (key, value) => (key === "fee" ? undefined : value)).replace(/</g, "\\u003c");
 
   /*
     ── "or from $X/mo with financing" AND THE PLAN CARDS (Phase 5 unit B, 2026-10-08) ────────────
@@ -528,7 +557,7 @@ export function renderEstimatePage(
          ${financing.plans
            .map((p) => {
              const fig = financingFirst?.offers.find((o) => o.planNumber === p.planNumber);
-             const rows = breakdownRows(fig ?? { planNumber: p.planNumber, deposit: 0, fee: 0, financed: 0 });
+             const rows = breakdownRows(fig ?? { deposit: 0, financed: 0 });
              return `<div class="fincard" data-plan="${escapeHtml(p.planNumber)}">
            <h3>${escapeHtml(planTitle(p))}</h3>
            <p class="finterm">${escapeHtml(termLine(p))}</p>
@@ -574,8 +603,144 @@ export function renderEstimatePage(
                if (!card) return;
                put(card, "monthly", "$" + o.monthly + "/mo");
                put(card, "deposit", "$" + o.deposit.toFixed(2));
-               put(card, "fee", "$" + o.fee.toFixed(2));
                put(card, "financed", "$" + o.financed.toFixed(2));
+             });
+           }
+           boxes.forEach(function (b) { b.addEventListener("change", paint); });
+           paint();
+         })();
+       </script>`
+    : "";
+
+  /*
+    ── "FINANCE THIS PROJECT": THE CUSTOMER'S CHOICE (Kyle, 2026-11-28, tiered flow, Tier 2) ────────
+
+    "If they want to finance they click 'finance this project' which then gives them the deposit or no
+     deposit options. That way it stays separate from the normal non-financing work flow and does not
+     imply a 3% savings with a deposit we require for non financing jobs."
+
+    The estimate email's and the financing-link email's button land HERE (the link ends #finance) -
+    never straight on Synchrony. Two options, each with its finished figures per plan from the ONE
+    calculator (shared/financing.ts buildQuoteFinancingChoices): Option A "Pay 1/3 Deposit — Save 3%"
+    (the deposit, the 3% off, what is financed, the monthly payment) and Option B "No Deposit — Finance
+    Full Balance" (what is financed, the monthly payment, the full price). The page is handed FINISHED
+    dollars only: no rate, no fee, no split - Red Cedar's 50% share of the financing cost (decision 7) is
+    internal and is inside "amount financed", never named. The 3% is framed as what the deposit earns.
+    They pick an option + plan and press "Continue to Synchrony to apply": POST /e/:token/finance saves
+    the choice, then the Synchrony application opens. They can come back and change it until the office
+    verifies it; after that the panel says so. The plans' Synchrony disclosures print VERBATIM beneath.
+
+    NOT on a change order (financing is on the root), a closed estimate, the in-person page (no script,
+    and the office is standing there), or an invoice already paid in full. Unsigned, the figures follow
+    the ticked options like the plan cards; signed, they are worked on the frozen invoice total.
+  */
+  const choiceKey = signedOff ? "signed" : paintKey;
+  const financingChoices: QuoteFinancingChoices | null = (() => {
+    const plans = plansFromSnapshot(est.financingPlansJson)?.filter((p) => p.active) ?? [];
+    if (est.changeOrderForId || estOptions.length === 0 || plans.length === 0) return null;
+    const totals: Record<string, number> = {};
+    if (signedOff) totals.signed = preCoverageTotal;
+    else for (const [key, row] of Object.entries(comboTable)) totals[key] = row.total;
+    return buildQuoteFinancingChoices(plans, totals, warranty ? warranty.coveredAmount : 0);
+  })();
+  const choiceVerified = Boolean(opts.deposit?.invoice?.financingFee);
+  const choiceShown =
+    financingChoices !== null && est.status !== "lost" && opts.channel !== "in_person" && !opts.deposit?.paidInFull;
+  const choiceJson = JSON.stringify(financingChoices).replace(/</g, "\\u003c");
+  const savedChoice: FinancingChoiceOption | null =
+    est.financingChoiceOption === "with_deposit" || est.financingChoiceOption === "no_deposit" ? est.financingChoiceOption : null;
+  const savedChoicePlan = est.financingChoicePlan ?? null;
+  const choicePanel = (() => {
+    if (!choiceShown || !financingChoices) return "";
+    const plans = (plansFromSnapshot(est.financingPlansJson) ?? []).filter((p) => p.active);
+    const first = financingChoices.bySelection[choiceKey];
+    if (choiceVerified) {
+      const fee = opts.deposit?.invoice?.financingFee;
+      return `<div class="box fchoice" id="finance">
+        <h2 style="margin-top:0;">Finance this project</h2>
+        ${opts.financeError ? `<div class="err">${escapeHtml(opts.financeError)}</div>` : ""}
+        <p style="font-size:14px;margin:0;">Your financing is confirmed with Red Cedar Electric${fee ? ` — Plan ${escapeHtml(fee.planNumber)}` : ""}. Call ${BUSINESS_PHONE} if anything needs to change.</p>
+      </div>`;
+    }
+    const money2 = (n: number) => `$${n.toFixed(2)}`;
+    const rowFor = (option: FinancingChoiceOption, plan: (typeof plans)[number]) => {
+      const fig = first?.offers.find((o) => o.planNumber === plan.planNumber);
+      const key = `${option}|${plan.planNumber}`;
+      const checked = savedChoice === option && savedChoicePlan === plan.planNumber ? " checked" : "";
+      const cell = (name: string, text: string) => `<b data-ch="${escapeHtml(key)}|${name}">${fig ? escapeHtml(text) : ""}</b>`;
+      const figures = option === "with_deposit"
+        ? `Deposit ${cell("deposit", fig ? money2(fig.withDeposit.deposit) : "")} &middot; 3% off ${cell("discount", fig ? money2(fig.withDeposit.discount) : "")} &middot; Amount financed ${cell("financed", fig ? money2(fig.withDeposit.financed) : "")} &middot; ${cell("monthly", fig ? `$${fig.withDeposit.monthly}/mo` : "")}`
+        : `Amount financed ${cell("financed", fig ? money2(fig.noDeposit.financed) : "")} &middot; ${cell("monthly", fig ? `$${fig.noDeposit.monthly}/mo` : "")}`;
+      return `<label class="frow"><input type="radio" name="choice" value="${escapeHtml(key)}" required${checked}>
+        <strong>${escapeHtml(planTitle(plan))}</strong>
+        <span class="ffig">${monthlyLabel(plan.type)}: ${figures}</span></label>`;
+    };
+    const optionCard = (option: FinancingChoiceOption) =>
+      `<h3>${escapeHtml(FINANCING_CHOICE_LABEL[option])}</h3>${plans.map((p) => rowFor(option, p)).join("")}`;
+    // COLLAPSED UNTIL ASKED FOR (Kyle, 2026-11-28: "If they want to finance they click 'finance this project'
+    // which THEN gives them the deposit or no deposit options ... does not imply a 3% savings with a deposit we
+    // require for non financing jobs"). A customer who is not financing sees only the "Finance this project"
+    // line; the two options, and the 3%, are inside it. It is open only when the customer already has a saved
+    // choice, a refusal must be shown, or they arrived on #finance (the email buttons; the script below).
+    const openIt = Boolean(opts.financeError) || Boolean(savedChoice && savedChoicePlan);
+    return `<details class="box fchoice" id="finance"${openIt ? " open" : ""}${first ? "" : ' style="display:none;"'}>
+      <summary>Finance this project</summary>
+      ${opts.financeError ? `<div class="err">${escapeHtml(opts.financeError)}</div>` : ""}
+      <form method="POST" action="/e/${escapeHtml(est.token)}/finance" id="financeForm">
+        ${savedChoice && savedChoicePlan
+          ? `<p class="fsaved">Your choice so far: <strong>${escapeHtml(FINANCING_CHOICE_LABEL[savedChoice])}</strong> — Plan ${escapeHtml(savedChoicePlan)}. You can change it below until we confirm it.</p>`
+          : ""}
+        <p class="fnote">Pick how you would like to finance and a plan, then continue to Synchrony to apply. These are estimated monthly payments; nothing is approved until Synchrony approves it.</p>
+        ${optionCard("with_deposit")}
+        ${optionCard("no_deposit")}
+        <details class="findisc" style="margin-top:12px;">
+          <summary style="cursor:pointer;font-weight:600;font-size:13px;">Synchrony&#39;s terms for each plan</summary>
+          ${plans.map((p) => `<p><strong>${escapeHtml(planTitle(p))}</strong></p><p>${escapeHtml(p.disclosure.explanation)}</p><p><strong>${escapeHtml(p.disclosure.important)}</strong></p><p>${escapeHtml(p.disclosure.terms)}</p>`).join("")}
+        </details>
+        <button type="submit">Continue to Synchrony to apply</button>
+      </form>
+    </details>`;
+  })();
+  // The email buttons link to #finance: open the collapsed panel when the customer arrives on it (a browser does
+  // not open a <details> from a fragment). Runs on the signed page too, which has no picker script.
+  const choiceHashScript = choiceShown && !choiceVerified
+    ? `<script>
+         (function () {
+           var p = document.getElementById("finance");
+           function openIt() { if (p && p.tagName === "DETAILS" && location.hash === "#finance") p.open = true; }
+           openIt();
+           window.addEventListener("hashchange", openIt);
+         })();
+       </script>`
+    : "";
+  // A refusal where the panel itself is not offered (a change order, say) is still shown - a customer who pressed a button is told why nothing happened.
+  const financeErrorBanner = !choiceShown && opts.financeError ? `<div class="err" id="finance">${escapeHtml(opts.financeError)}</div>` : "";
+  // Unsigned and ticking: only text is swapped (no browser arithmetic, no rate) - the same rule as the plan cards.
+  const choiceScript = choiceShown && selectable && financingChoices
+    ? `<script>
+         (function () {
+           var choices = ${choiceJson};
+           var panel = document.getElementById("finance");
+           if (!choices || !panel) return;
+           var boxes = [].slice.call(document.querySelectorAll(".optpick"));
+           function put(key, text) {
+             var el = panel.querySelector('[data-ch="' + key + '"]');
+             if (el) el.textContent = text;
+           }
+           function paint() {
+             var picked = boxes.filter(function (b) { return b.checked; })
+               .map(function (b) { return b.dataset.option; }).sort().join("+");
+             var sel = picked ? choices.bySelection[picked] : null;
+             if (!sel) { panel.style.display = "none"; return; }
+             panel.style.display = "";
+             sel.offers.forEach(function (o) {
+               var a = "with_deposit|" + o.planNumber, b = "no_deposit|" + o.planNumber;
+               put(a + "|deposit", "$" + o.withDeposit.deposit.toFixed(2));
+               put(a + "|discount", "$" + o.withDeposit.discount.toFixed(2));
+               put(a + "|financed", "$" + o.withDeposit.financed.toFixed(2));
+               put(a + "|monthly", "$" + o.withDeposit.monthly + "/mo");
+               put(b + "|financed", "$" + o.noDeposit.financed.toFixed(2));
+               put(b + "|monthly", "$" + o.noDeposit.monthly + "/mo");
              });
            }
            boxes.forEach(function (b) { b.addEventListener("change", paint); });
@@ -780,18 +945,21 @@ export function renderEstimatePage(
                   deposit is paused for the moment. Please call ${BUSINESS_PHONE} and we will arrange it with you.</p>
                   <p style="font-size:13px;color:#555;margin:8px 0 0;">${BALANCE_DUE_TERMS}</p>
                 </div>`
+             : opts.deposit && opts.deposit.required !== false && !opts.deposit.satisfied && !est.changeOrderForId && savedChoice === "no_deposit"
+             // CHOSE NO DEPOSIT (Kyle, 2026-11-28, Tier 3): no deposit request - and what happens next.
+             ? `<div style="margin-top:16px;padding:14px;border:2px solid #1a5c2e;border-radius:8px;background:#f4f8f4;">
+                  <p style="font-size:15px;margin:0;"><strong>Your financing:</strong> ${escapeHtml(FINANCING_CHOSEN_NO_DEPOSIT)}</p>
+                </div>
+                <p style="font-size:13px;color:#555;margin:10px 0 0;">Questions? Call ${BUSINESS_PHONE}.</p>`
              : opts.deposit && opts.deposit.required !== false && !opts.deposit.satisfied
              ? `<div style="margin-top:16px;padding:14px;border:2px solid #1a5c2e;border-radius:8px;background:#f4f8f4;">
                   <p style="font-size:15px;margin:0 0 8px;"><strong>Next step — your deposit:</strong>
                   $${opts.deposit.due.toFixed(2)} (one third of the total) reserves your spot on the
                   schedule. We can't book the work until it's in.</p>
-                  ${
-                    // Where financing is on offer on this estimate (the plans frozen at issue - the same
-                    // rule as the plan cards above) the deposit is still due now (Kyle, 2026-11-27).
-                    plansFromSnapshot(est.financingPlansJson)
-                      ? `<p style="font-size:14px;margin:0 0 10px;">${escapeHtml(FINANCING_DEPOSIT_STILL_DUE)}</p>`
-                      : ""
-                  }
+                  ${!est.changeOrderForId && savedChoice === "with_deposit"
+                    // CHOSE THE DEPOSIT (Kyle, 2026-11-28, Tier 3).
+                    ? `<p style="font-size:14px;margin:0 0 10px;">${escapeHtml(FINANCING_CHOSEN_WITH_DEPOSIT)}</p>`
+                    : ""}
                   <a href="${escapeHtml(opts.deposit.payUrl)}"
                      style="display:inline-block;background:#1a5c2e;color:#fff;text-decoration:none;
                             padding:12px 24px;border-radius:6px;font-size:16px;font-weight:600;">
@@ -1040,6 +1208,8 @@ export function renderEstimatePage(
 
        ${financingBlock}
 
+       ${choicePanel}${financeErrorBanner}
+
        ${included}
 
        ${generatorSection}
@@ -1053,6 +1223,7 @@ export function renderEstimatePage(
        ${signBlock}
        ${pickerScript}
        ${financingScript}
+       ${choiceScript}${choiceHashScript}
      </div>
      <div class="foot">
        ${signedOff ? "" : `This estimate is valid for ${est.validDays} days. `}Work performed to the 2017 National

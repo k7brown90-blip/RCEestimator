@@ -3204,9 +3204,11 @@ app.get("/issued-estimates/:id/customer-view", asyncHandler(async (req, res) => 
 async function invoiceAppendixFor(estimateId: string) {
   const summary = await paymentSummary(prisma, estimateId, publicBaseUrl());
   // Widened for a financing fee (plan Detail B item J; review finding, 2026-10-09): the balance
-  // carries the fee, so the PDF must print the fee as its own line even on a one-document invoice,
-  // or "Invoice total − Paid to date" would not equal "Balance due". Same rule as
-  // issuedEstimateSend.ts and routes/estimatePage.ts.
+  // carries the fee, so the appendix prints even on a one-document invoice. The COMPANY copy ("Our
+  // copy (PDF)", an office surface) prints the fee as its own line so "Invoice total − Paid to date"
+  // adds up to "Balance due"; the customer's copy prints no fee line and no fee amount - its balance
+  // reads "Amount financed through Synchrony" with the fee inside it (Kyle, 2026-11-28, "Remove from
+  // customer view"). Same rule as issuedEstimateSend.ts and routes/estimatePage.ts.
   if (!summary || (summary.documents.length < 2 && !summary.financingFee)) return null;
   return {
     number: summary.number,
@@ -3214,7 +3216,7 @@ async function invoiceAppendixFor(estimateId: string) {
     billedTotal: summary.billedTotal,
     totalPaid: summary.totalPaid,
     balance: summary.balance,
-    financingFee: summary.financingFee ? { planNumber: summary.financingFee.planNumber, fee: summary.financingFee.fee } : null,
+    financingFee: summary.financingFee ? { planNumber: summary.financingFee.planNumber, fee: summary.financingFee.fee, depositDiscount: summary.financingFee.depositDiscount, locked: summary.financingFee.locked, drifted: summary.financingFee.drifted } : null,
   };
 }
 
@@ -5305,7 +5307,7 @@ app.get("/invoices", asyncHandler(async (_req, res) => {
       // The financing fee on this invoice (services/financingFee.ts) — its own line beside the
       // balance, which already includes it. Null when the balance is not going through Synchrony.
       financingFee: financingFee
-        ? { id: financingFee.id, planNumber: financingFee.planNumber, planDescription: financingFee.planDescription, fee: financingFee.fee, locked: financingFee.locked }
+        ? { id: financingFee.id, planNumber: financingFee.planNumber, planDescription: financingFee.planDescription, fee: financingFee.fee, depositDiscount: financingFee.depositDiscount, locked: financingFee.locked }
         : null,
       lastPaidAt,
       paymentStatus,

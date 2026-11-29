@@ -21,6 +21,8 @@ import { buildLedgerFindings } from '../domain/ledgerFindings'
 import { buildReport } from '../domain/report'
 import type { DraftOptionSet, EstimateOptionLetter } from '../../../shared/estimateOptions'
 import type { QuoteMoney } from '../../../shared/quoteMoney'
+import type { FinancingChoiceOption } from '../../../shared/financing'
+import type { FinancingStatus } from '../../../shared/financingDisplay'
 import type { DraftLifecycle } from '../../../shared/draftLifecycle'
 import type { CatalogSection, FieldCatalogPage, FieldCatalogRow, FieldCatalogSnapshotResponse } from '../../../shared/quoteCatalog'
 import type { PhonePriceSheetResponse } from '../../../shared/fieldPriceSheet'
@@ -1624,13 +1626,34 @@ export interface VisitPaymentInfo {
    * link are closed on the server while this is set. Dollars only, never a rate. The field never
    * records a Synchrony payment; that is the office's. Optional so an older server build parses.
    */
-  financing?: { planNumber: string; planDescription: string; fee: number; reason: string } | null
+  financing?: { planNumber: string; planDescription: string; fee: number; depositDiscount?: number; reason: string } | null
   /**
    * Why the balance cannot be financed yet (Kyle, 2026-10-08, decision 8; Phase 6 Unit 6C) — the
    * 1/3 deposit has not been collected. The server's own sentence, the same one the CRM's greyed
    * "Pay balance with Synchrony" shows. Null/absent = nothing to say. Optional for older servers.
    */
   financingBlocked?: string | null
+  /**
+   * Where the financing stands (Kyle, 2026-11-28, Tier 4): what the customer chose on their own
+   * estimate page, then the verification - "Financing chosen - with deposit - Plan 965 - not
+   * verified". Null/absent = nothing chosen. Optional so an older server build parses.
+   */
+  financingStatus?: FinancingStatus | null
+  /**
+   * The plans this invoice can be financed on - number and description only, never a rate - so the
+   * "Verify financing" form can offer them. Empty/absent once the fee is on or the invoice is paid.
+   */
+  financingPlans?: FieldFinancingPlan[]
+  /** Why "with deposit" cannot be verified yet (the deposit is not in) - the CRM card's own sentence. Null/absent = it can. */
+  financingWithDepositBlocked?: string | null
+}
+
+/** One plan the "Verify financing" form offers: finished dollars per option, never a rate. */
+export interface FieldFinancingPlan {
+  planNumber: string
+  description: string
+  withDeposit?: { fee: number; discount: number; financed: number }
+  noDeposit?: { fee: number; financed: number }
 }
 
 /**
@@ -1641,6 +1664,29 @@ export interface VisitPaymentInfo {
  */
 export async function fetchVisitPaymentInfo(visitId: string): Promise<VisitPaymentInfo | null> {
   return crmRequest(`/visits/${visitId}/payment-info`)
+}
+
+/**
+ * "Verify financing" from the job site (Kyle, 2026-11-28): the customer is standing at the panel with
+ * their Synchrony approval on their phone. The SAME verification the CRM card saves
+ * (services/financingFee.ts verifyFinancing): the option, the plan and Synchrony's approval number.
+ * Not queued offline - the server decides (deposit in? balance?), and the tech must read its answer.
+ */
+export async function verifyVisitFinancing(
+  visitId: string,
+  input: { option: FinancingChoiceOption; planNumber: string; approvalNumber: string },
+): Promise<{ planNumber: string; approvalNumber: string | null }> {
+  return crmRequest(`/visits/${visitId}/financing/verify`, { method: 'POST', body: JSON.stringify(input) })
+}
+
+/** "Clear the customer's choice" from the same screen - the office card's exit for a choice not yet verified. */
+export async function clearVisitFinancingChoice(visitId: string): Promise<{ ok: true }> {
+  return crmRequest(`/visits/${visitId}/financing/clear-choice`, { method: 'POST', body: '{}' })
+}
+
+/** The exit for the verification above, from the same screen: removed with a reason, the record kept. */
+export async function removeVisitFinancing(visitId: string, reason: string): Promise<{ ok: true }> {
+  return crmRequest(`/visits/${visitId}/financing/remove`, { method: 'POST', body: JSON.stringify({ reason }) })
 }
 
 // ─── Report delivery ────────────────────────────────────────────────────────

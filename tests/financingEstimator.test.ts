@@ -695,11 +695,12 @@ describe("the customer page /e/:token: finished figures only", () => {
     const { est } = await issue("page");
     const html = await pageFor(est.token);
     const combos = embedded(html, "combos") as Record<string, { total: number }>;
-    const fin = embedded(html, "financing") as { plans: Array<{ planNumber: string; disclosure: { terms: string } }>; bySelection: Record<string, { offers: Array<{ planNumber: string; monthly: number; deposit: number; fee: number; financed: number }>; fromMonthly: number }> };
+    const fin = embedded(html, "financing") as { plans: Array<{ planNumber: string; disclosure: { terms: string } }>; bySelection: Record<string, { offers: Array<{ planNumber: string; monthly: number; deposit: number; financed: number }>; fromMonthly: number }> };
     expect(Object.keys(fin.bySelection).sort()).toEqual(Object.keys(combos).sort());
     expect(Object.keys(combos).length).toBeGreaterThan(1);
     for (const [key, row] of Object.entries(combos)) {
-      const offers = DEFAULT_FINANCING_PLANS.map((p) => financingFigures(p, Math.round(row.total * 100)));
+      // Kyle, 2026-11-28, "Remove from customer view": the page source carries no per-offer fee (the amount financed holds it).
+      const offers = DEFAULT_FINANCING_PLANS.map((p) => { const { fee: _fee, ...shown } = financingFigures(p, Math.round(row.total * 100)); return shown; });
       expect(fin.bySelection[key].offers).toEqual(offers);
       expect(fin.bySelection[key].fromMonthly).toBe(Math.min(...offers.map((o) => o.monthly)));
     }

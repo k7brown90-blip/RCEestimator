@@ -41,9 +41,9 @@
 import type { PrismaClient } from "@prisma/client";
 import { sendBrandedEmail, escapeHtml, noteHtml } from "./confirmationEmail";
 import { getCompanyProfile } from "./companyProfile";
-import { FINANCING_LINK_DEPOSIT_SENTENCE } from "../../shared/financingDisplay";
 import { logSystemEvent } from "./systemEvents";
 import { resolveRecipients } from "./emailCc";
+import { financingButtonUrl } from "./issuedEstimateSend";
 
 /**
  * ONE EMAIL TOOL (Kyle, 2026-10-27): the "Email the customer" panel (POST /customer-emails) passes
@@ -58,8 +58,9 @@ export async function sendFinancingEmail(
   const est = await prisma.issuedEstimate.findUnique({
     where: { id: estimateId },
     select: {
-      number: true, title: true, customerName: true, customerEmail: true, status: true,
-      changeOrderForId: true,
+      number: true, title: true, customerName: true, customerEmail: true, status: true, token: true,
+      changeOrderForId: true, financingPlansJson: true,
+      options: { select: { option: true } },
       supersededBy: { select: { id: true } },
     },
   });
@@ -86,7 +87,11 @@ export async function sendFinancingEmail(
 
   // financingUrl is Settings-editable and https-only validated at the source
   // (companyProfile.ts:73-76) — read through here, never hardcoded.
-  const { financingUrl } = await getCompanyProfile();
+  const profile = await getCompanyProfile();
+  // WHERE THE BUTTON GOES (Kyle, 2026-11-28, Tier 2): the customer's own estimate page, where "Finance
+  // this project" gives the deposit / no-deposit choice, then sends them on to Synchrony. A change order
+  // has no choice (financing is on the root), and an estimate whose page shows no choice panel (no frozen plans) keeps Synchrony's address.
+  const financingUrl = financingButtonUrl(est, profile);
   const firstName = est.customerName.trim().split(/\s+/)[0] || est.customerName;
 
   const sent = await sendBrandedEmail({
@@ -103,7 +108,6 @@ export async function sendFinancingEmail(
       <strong>${escapeHtml(est.title)}</strong>, Red Cedar Electric works with Synchrony.
       You're welcome to apply directly through their secure application — it only
       takes a few minutes, and there's no obligation.</p>
-      ${!est.changeOrderForId ? `<p style="font-size:15px;">${escapeHtml(FINANCING_LINK_DEPOSIT_SENTENCE)}</p>` : ""}
       ${(opts.message ?? "").trim() ? `<p style="font-size:15px;">${noteHtml(opts.message ?? "")}</p>` : ""}
       <p style="margin:24px 0;">
         <a href="${escapeHtml(financingUrl)}"

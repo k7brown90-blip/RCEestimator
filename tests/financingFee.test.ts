@@ -26,7 +26,7 @@ import { dollarsToCents, financingFeeCents, lenderCutCents } from "../shared/fin
 import { candidatesFor, loadClassifyContext } from "../src/services/bankStatements";
 import { adoptSupersededInvoice } from "../src/services/issuedEstimateService";
 import { commissionBasisForJob } from "../src/services/timeTracking";
-import { FINANCING_IN_PROGRESS, FinancingFeeError, applyFinancingFee, recordSynchronyPayment, removeFinancingFee } from "../src/services/financingFee";
+import { FINANCING_DEPOSIT_FIRST, FINANCING_IN_PROGRESS, FinancingFeeError, recordSynchronyPayment, removeFinancingFee, verifyFinancing } from "../src/services/financingFee";
 import { sweepInvoiceReminders } from "../src/services/invoiceReminders";
 
 delete process.env.STRIPE_SECRET_KEY;
@@ -125,7 +125,12 @@ async function issue(input: { suffix: string; visitId?: string | null; depositRe
 
 const summaryOf = (id: string) => paymentSummary(prisma, id, ORIGIN);
 const record = (body: Record<string, unknown>) => request(app).post("/financials/payments").send(body);
-const addFee = (estimateId: string, planNumber: string) => request(app).post("/financials/financing-fees").send({ estimateId, planNumber });
+// "Verify financing" (Kyle, 2026-11-28; it was "Add the financing fee"): the option, the plan and Synchrony's approval number.
+// These tests pin the FEE and every reader of it, on the balance AFTER a deposit that is already in - the fee there is
+// byte-identical to before, and "no_deposit" leaves the numbers exactly as they were (no 3%). The with-deposit 3% and the
+// whole-balance no-deposit math are pinned in tests/financingTiers.test.ts.
+const addFee = (estimateId: string, planNumber: string, extra: Record<string, unknown> = {}) =>
+  request(app).post("/financials/financing-fees").send({ estimateId, planNumber, option: "no_deposit", approvalNumber: "SYN-APPR-1", ...extra });
 const removeFee = (id: string, reason?: string) => request(app).post(`/financials/financing-fees/${id}/remove`).send(reason === undefined ? {} : { reason });
 const voidIt = (id: string, reason: string) => request(app).post(`/financials/payments/${id}/void`).send({ reason });
 const depositOn = (estimateId: string) => record({ amount: 141.67, method: "cash", kind: "deposit", estimateId, customerId, paidAt: `${LEDGER_YEAR}-05-01T12:00:00.000Z` });
@@ -165,13 +170,14 @@ describe("the financing fee, the Synchrony payment, and every reader in between"
     });
     const est = await issue({ suffix: "1", visitId: visit.id });
 
-    // DECISION 8 — the deposit first.
-    const noDeposit = await addFee(est.id, plan.planNumber);
+    // WITH the deposit, the deposit comes first (Kyle, 2026-11-28: "Collect the deposit first, or switch to no deposit").
+    const noDeposit = await addFee(est.id, plan.planNumber, { option: "with_deposit" });
     expect(noDeposit.status).toBe(409);
-    expect(noDeposit.body.error).toMatch(/deposit has not been collected/);
+    expect(noDeposit.body.error).toBe(FINANCING_DEPOSIT_FIRST);
     const opts0 = await request(app).get(`/financials/financing-fees/options?estimateId=${est.id}`);
     expect(opts0.status).toBe(200);
-    expect(opts0.body.blockedReason).toMatch(/deposit/);
+    expect(opts0.body.blockedReason).toBeNull(); // the whole card is no longer blocked by the deposit: no deposit is the way out
+    expect(opts0.body.withDepositBlockedReason).toBe(FINANCING_DEPOSIT_FIRST);
 
     expect((await depositOn(est.id)).status).toBe(201);
     const before = (await summaryOf(est.id))!;
@@ -183,7 +189,9 @@ describe("the financing fee, the Synchrony payment, and every reader in between"
     expect(opts.body.balance).toBe(283.33);
     const expectedFee = financingFeeCents(dollarsToCents(283.33), plan.discountRatePct) / 100;
     const shown = opts.body.options.find((o: { planNumber: string }) => o.planNumber === plan.planNumber);
-    expect(shown).toMatchObject({ fee: expectedFee, financed: round2(283.33 + expectedFee) });
+    // Each plan carries BOTH options now (Kyle, 2026-11-28): with the deposit (the fee on this balance, less the 3% of the job) and with none.
+    expect(shown.noDeposit).toMatchObject({ fee: expectedFee, financed: round2(283.33 + expectedFee) });
+    expect(shown.withDeposit).toMatchObject({ fee: expectedFee, discount: 12.75, financed: round2(283.33 + expectedFee - 12.75) });
     // No rate rides on the options payload.
     expect(JSON.stringify(opts.body)).not.toMatch(/discountRatePct|paymentFactorPct/);
 
@@ -261,8 +269,10 @@ describe("the financing fee, the Synchrony payment, and every reader in between"
     const bill = await sendInvoiceEmail(prisma, est.id, { sentBy: "test" });
     expect(bill).toMatchObject({ ok: true, amount: owed });
     const html = emailMock.sendBrandedEmail.mock.calls[0][0].bodyHtml as string;
-    expect(html).toContain(`Financing fee — Plan ${plan.planNumber}`);
-    expect(html).toContain(`$${expectedFee.toFixed(2)}`);
+    // Kyle, 2026-11-28, "Remove from customer view": no fee line and no fee amount; the balance reads as the amount financed.
+    expect(html).not.toMatch(/financing fee/i);
+    expect(html).not.toContain(`$${expectedFee.toFixed(2)}`);
+    expect(html).toContain(`Amount financed through Synchrony — Plan ${plan.planNumber}`);
     expect(html).toContain(`$${owed.toFixed(2)}`);
     expect(html).not.toContain("/pay/");
     expect(html).toContain("Synchrony");
@@ -271,7 +281,8 @@ describe("the financing fee, the Synchrony payment, and every reader in between"
     // the deposit block says the balance is going through Synchrony rather than "due at completion".
     const page = await request(app).get(`/e/${est.token}`);
     expect(page.status).toBe(200);
-    expect(page.text).toContain(`Financing fee — Plan ${plan.planNumber}`);
+    expect(page.text).not.toMatch(/financing fee/i);
+    expect(page.text).toContain(`Amount financed through Synchrony — Plan ${plan.planNumber}`);
     expect(page.text).toContain(`$${owed.toFixed(2)}`);
     expect(page.text).toContain("being paid through your Synchrony financing");
     expect(page.text).not.toMatch(/discountRatePct|feeBase/);
@@ -295,7 +306,7 @@ describe("the financing fee, the Synchrony payment, and every reader in between"
     expect((await record({ amount: owed, method: "synchrony", estimateId: est.id })).status).toBe(400);
     const wrongPlan = await record({ amount: owed, method: "synchrony", estimateId: est.id, planNumber: "000", authNumber: "A1" });
     expect(wrongPlan.status).toBe(409);
-    expect(wrongPlan.body.error).toMatch(/remove the fee and add it again/);
+    expect(wrongPlan.body.error).toMatch(/remove it and verify again/);
     const tooMuch = await record({ amount: owed + 1, method: "synchrony", estimateId: est.id, planNumber: plan.planNumber, authNumber: "A1" });
     expect(tooMuch.status).toBe(409);
     expect((await record({ amount: owed, method: "synchrony", payer: "warranty", estimateId: est.id, authNumber: "A1" })).status).toBe(400);
@@ -398,13 +409,21 @@ describe("the financing fee, the Synchrony payment, and every reader in between"
 // ─── 2. Decision 8, the other refusals ──────────────────────────────────────────────────────
 
 describe("refusals", () => {
-  it("no deposit REQUIRED is no financing either — no no-deposit financing", async () => {
+  // SUPERSEDED 2026-11-28 (Kyle: "I want to try and get a deposit and will give a 3% discount for those who do.
+  // If they can't there is no discunt and they get full price."): the old pin here was "no deposit REQUIRED is
+  // no financing either - no no-deposit financing". Now: WITH the deposit still needs it PAID (unticking the
+  // tick never earns the 3%), and NO deposit is allowed. The full no-deposit path is in tests/financingTiers.test.ts.
+  it("no deposit REQUIRED does not earn the with-deposit option, but no-deposit financing is allowed", async () => {
     const plan = await firstPlan();
     const est = await issue({ suffix: "2", depositRequired: false });
-    const res = await addFee(est.id, plan.planNumber);
+    const res = await addFee(est.id, plan.planNumber, { option: "with_deposit" });
     expect(res.status).toBe(409);
-    expect(res.body.error).toMatch(/no no-deposit financing/);
-    await expect(applyFinancingFee(prisma, est.id, plan.planNumber)).rejects.toBeInstanceOf(FinancingFeeError);
+    expect(res.body.error).toBe(FINANCING_DEPOSIT_FIRST);
+    await expect(verifyFinancing(prisma, est.id, { planNumber: plan.planNumber, option: "with_deposit", approvalNumber: "A" })).rejects.toBeInstanceOf(FinancingFeeError);
+    const ok = await addFee(est.id, plan.planNumber);
+    expect(ok.status).toBe(201);
+    expect(ok.body).toMatchObject({ option: "no_deposit", depositDiscount: 0 });
+    await removeFinancingFee(prisma, ok.body.id, "test cleanup");
   });
 
   it("a paid-in-full invoice has nothing to finance; a Synchrony payment without a fee is refused", async () => {
@@ -414,7 +433,7 @@ describe("refusals", () => {
     await expect(recordSynchronyPayment(prisma, { estimateId: est.id, authNumber: "A" })).rejects.toMatchObject({ statusCode: 409 });
     const syn = await record({ amount: 283.33, method: "synchrony", estimateId: est.id, authNumber: "A" });
     expect(syn.status).toBe(409);
-    expect(syn.body.error).toMatch(/Add the financing fee first/);
+    expect(syn.body.error).toMatch(/Verify the financing first/);
     expect((await record({ amount: 283.33, method: "check", estimateId: est.id, customerId })).status).toBe(201);
     const res = await addFee(est.id, plan.planNumber);
     expect(res.status).toBe(409);

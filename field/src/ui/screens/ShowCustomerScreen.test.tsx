@@ -536,7 +536,8 @@ describe('ShowCustomerScreen — financing under the total', () => {
       expect(html).toContain(monthlyLabel(offer.type))
       expect(html).toContain(`$${offer.monthly}/mo`)
       expect(html).toContain('Deposit (one third, paid up front)')
-      expect(html).toContain(`Financing fee \u2014 Plan ${offer.planNumber}`)
+      // Kyle, 2026-11-28, "Remove from customer view": the homeowner's screen never shows a fee line.
+      expect(html).not.toMatch(/financing fee/i)
       expect(html).toContain('Amount financed')
       // The markup HTML-escapes apostrophes and such; compare against the escaped form React writes.
       for (const part of [plan.disclosure.explanation, plan.disclosure.important, plan.disclosure.terms]) {
