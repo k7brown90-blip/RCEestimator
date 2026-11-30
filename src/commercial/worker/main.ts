@@ -1,6 +1,7 @@
+// The worker service's start command is `npm run worker`; it answers /healthz for the repo's railway.json health check.
 /**
- * The commercial worker (build plan M1, E11): a second Railway service built from this repo, started with `npm run worker`
- * (railway.worker.json). It runs pg-boss jobs against the same Postgres:
+ * The commercial worker (build plan M1, E11): a second Railway service built from this repo, started with `npm run worker`.
+ * It runs pg-boss jobs against the same Postgres:
  *   - commercial.file.check - open an uploaded PDF and count its pages (jobs.ts runFileCheck)
  *   - commercial.storage.backup - the nightly copy to the backup location (backup.ts), on a schedule; one at a time, never retried
  *   - commercial.sweep - every few minutes, fails checks stuck running/queued and aborts uploads untouched for 24 hours (sweep.ts)
@@ -8,12 +9,14 @@
  * It must NOT import src/app.ts or src/server.ts (that would start the web server and the CRM's cron jobs), and it never
  * runs `prisma migrate deploy` or the seed - the web service's `npm start` owns those. It only needs DATABASE_URL.
  */
+import type http from "node:http";
 import { runBackup } from "../backup";
 import { markFailed, runFileCheck } from "../jobs";
 import { BACKUP_EXPIRE_SECONDS, createBoss, ensureQueues, QUEUE_BACKUP, QUEUE_FILE_CHECK, QUEUE_SWEEP } from "../queue";
 import { sweepStaleWork } from "../sweep";
 import { getBackupStorage, getStorage, STORAGE_NOT_SET_UP_MESSAGE } from "../storage";
 import { logSystemEvent } from "../../services/systemEvents";
+import { createHealthServer } from "./health";
 
 /** The nightly copy runs at 3:00 in the morning, shop time. */
 const BACKUP_CRON = "0 3 * * *";
@@ -72,9 +75,15 @@ export async function startWorker(): Promise<{ stop: () => Promise<void> }> {
 
 // Run when started as a program (`node dist/src/commercial/worker/main.js`), not when imported by a test.
 if (require.main === module) {
+  // Answers GET /healthz: 503 until pg-boss has started and the queues exist, then 200.
+  let ready = false;
+  const health: http.Server = createHealthServer(() => ready);
+  health.listen(Number(process.env.PORT) || 8080);
   startWorker()
     .then((worker) => {
+      ready = true;
       const shutdown = () => {
+        health.close();
         worker.stop().finally(() => process.exit(0));
       };
       process.once("SIGTERM", shutdown);
