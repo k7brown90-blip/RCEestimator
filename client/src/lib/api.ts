@@ -921,7 +921,8 @@ export function authHeaders(): Record<string, string> {
 /** The API's base path, for the stream. */
 export const apiBase = (): string => API_BASE;
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+/** Exported for the commercial module (pages/commercial/commercialApi.ts), which keeps its own calls out of this file. */
+export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const token = sessionToken();
   refreshSessionIfNeeded(token);
   const response = await fetch(`${API_BASE}${path}`, {

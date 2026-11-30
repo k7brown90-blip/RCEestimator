@@ -150,7 +150,8 @@ describe("CrmLoginDialog", () => {
     const { powers } = show({ login: loginFor("t1", PERSON.name, { powers: ["treasury"] }) });
     await waitFor(() => expect(power("treasury").checked).toBe(true));
     expect(screen.getByText("Kyle-only powers")).toBeTruthy();
-    expect(CRM_POWER_KEYS).toHaveLength(9); // W2-E added coding_requests ("Ask Claude Code to change the app") to the original eight
+    expect(CRM_POWER_KEYS).toHaveLength(13); // W2-E added coding_requests to the original eight; the commercial estimating build (M1) added the four commercial_* powers
+    for (const key of ["commercial_rates", "commercial_neca_import", "commercial_bid_lock", "commercial_bid_transfer"] as const) expect(CRM_POWER_KEYS).toContain(key);
     for (const key of CRM_POWER_KEYS) expect(screen.getByLabelText(CRM_POWERS[key].label)).toBeTruthy();
 
     fireEvent.click(power("price_book_edit"));

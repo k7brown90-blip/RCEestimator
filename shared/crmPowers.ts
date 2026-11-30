@@ -49,6 +49,24 @@ export const CRM_POWERS = {
     label: "Ask Claude Code to change the app",
     reason: "Only Kyle can ask Claude Code to change the app. Kyle can turn this on for you under Team → CRM login.",
   },
+  // Commercial estimating (build plan 2026-11-29 M1, blueprint 3.1). Opening the module, creating bids and editing the exclusions
+  // library follow the login's CRM role (owner, admin, office), not a power; these four are the actions Kyle hands out one by one.
+  commercial_rates: {
+    label: "Change commercial labor rates, burden, O&P policy and bond rates",
+    reason: "Only Kyle can change commercial labor rates, burden, the O&P policy and bond rates. Kyle can turn this on for you under Team → CRM login.",
+  },
+  commercial_neca_import: {
+    label: "Import a NECA edition or approve company labor overrides",
+    reason: "Only Kyle can import a NECA edition or approve company labor overrides. Kyle can turn this on for you under Team → CRM login.",
+  },
+  commercial_bid_lock: {
+    label: "Lock a commercial bid",
+    reason: "Only Kyle can lock a commercial bid. Kyle can turn this on for you under Team → CRM login.",
+  },
+  commercial_bid_transfer: {
+    label: "Reassign a bid's owner",
+    reason: "Only Kyle can reassign a bid's owner. Kyle can turn this on for you under Team → CRM login.",
+  },
 } as const;
 
 export type CrmPower = keyof typeof CRM_POWERS;

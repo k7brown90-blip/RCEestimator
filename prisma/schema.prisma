@@ -4492,3 +4492,149 @@ model HubEventAttempt {
 
   @@index([eventId, at])
 }
+
+// ─── COMMERCIAL ESTIMATING MODULE, M1 (blueprint 5.1 ComProject, 5.5 BidFile; build plan 2026-11-29 M1) ──────────────────
+// Server code lives in src/commercial/, client pages in client/src/pages/commercial/, shared types in
+// shared/commercial/. This milestone creates ONLY the tables below; nothing here points at a table from a later
+// milestone (build plan rule 10 - the engineer firm, jurisdiction, NEC edition and the bid tables arrive with theirs).
+
+enum ComWorkType {
+  NEW_CONSTRUCTION
+  REMODEL
+  MIXED
+}
+
+enum ComProjectStatus {
+  ACTIVE
+  ARCHIVED
+}
+
+enum BidFileCategory {
+  DRAWINGS
+  SPECS
+  ADDENDUM
+  QUOTE
+  OTHER
+}
+
+enum ComJobState {
+  queued
+  running
+  done
+  failed
+}
+
+/// open -> completing (the "complete" request claimed it; only that request touches storage) -> completed, or open -> aborted
+/// (cancel / sweep / failure). Cancel and complete each claim the row with a conditional update, so exactly one of them wins.
+enum ComUploadState {
+  open
+  completing
+  completed
+  aborted
+}
+
+/// A commercial project: the building the drawings are for. Archive is its way out (Restore brings it back); a project
+/// that holds files is never deleted. `createdBy` is the signed-in person's display name (src/lib/actorName.ts).
+model ComProject {
+  id            String           @id @default(cuid())
+  name          String
+  addressLine1  String?
+  city          String?
+  state         String?
+  postalCode    String?
+  workType      ComWorkType
+  ownerName     String?
+  architectName String?
+  occupancyNote String?
+  notes         String?
+  status        ComProjectStatus @default(ACTIVE)
+  createdAt     DateTime         @default(now())
+  createdBy     String
+  updatedAt     DateTime         @updatedAt
+  files         BidFile[]
+  uploads       ComUpload[]
+
+  @@index([status, createdAt])
+}
+
+/// One uploaded file on a commercial project (drawings, specs, an addendum, a quote). The bytes live in the bucket under
+/// `storageKey`; the browser never talks to the bucket (C0 ruling 1d) - uploads and downloads go through the CRM routes
+/// in src/commercial/routes.ts and uploads.ts. `sha256` is computed while the parts arrive (in order, on the web program); when the web
+/// program restarted mid-upload and lost the running hash it is null, and the worker's file.check computes it from storage.
+model BidFile {
+  id           String          @id @default(cuid())
+  projectId    String
+  project      ComProject      @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  category     BidFileCategory
+  storageKey   String          @unique
+  sha256       String?
+  bytes        Int
+  mime         String
+  originalName String
+  uploadedBy   String
+  createdAt    DateTime        @default(now())
+
+  @@index([projectId, createdAt])
+}
+
+/// A file upload in progress (src/commercial/uploads.ts). The browser sends a big file in ~16 MB parts, each one request, so no
+/// single request has to last long; this row is the server's memory of an S3 multipart upload between those requests.
+/// `partsJson` is the list of finished parts ([{ n, etag, bytes }]) that "complete" hands to the bucket. `updatedAt` moves on
+/// every part, so the worker's sweep can abort an upload untouched for 24 hours. When it is completed the BidFile row exists.
+model ComUpload {
+  id             String          @id @default(cuid())
+  projectId      String
+  project        ComProject      @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  category       BidFileCategory
+  storageKey     String          @unique
+  s3UploadId     String
+  originalName   String
+  mime           String
+  totalBytes     Int
+  receivedBytes  Int             @default(0)
+  nextPartNumber Int             @default(1)
+  partsJson      String          @default("[]")
+  state          ComUploadState  @default(open)
+  createdBy      String
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+
+  @@index([state, updatedAt])
+  @@index([projectId])
+}
+
+/// Background work done by the commercial worker (src/commercial/worker/main.ts), shown on screen by a 2-second status
+/// check (build plan ruling G2). The worker writes it; the page polls it while it is queued or running.
+/// `subjectType` / `subjectId` name what the job is about (today: "BidFile" + the file's id). `resultJson` is the job's answer.
+model ComJob {
+  id          String      @id @default(cuid())
+  kind        String
+  subjectType String
+  subjectId   String
+  state       ComJobState @default(queued)
+  progress    Int         @default(0)
+  message     String?
+  resultJson  String?
+  createdAt   DateTime    @default(now())
+  startedAt   DateTime?
+  finishedAt  DateTime?
+
+  @@index([subjectType, subjectId])
+  @@index([state, createdAt])
+}
+
+/// The commercial module's one edit history (build plan E10, blueprint engineering rule 6): who, when, what changed.
+/// Written (in the same transaction as the change) for every create, edit, archive, restore, file add/remove and kind change. A file's add/remove is recorded against its
+/// PROJECT (entityType "ComProject", field "files") so the project's History panel lists it.
+model ComHistory {
+  id         String   @id @default(cuid())
+  entityType String
+  entityId   String
+  field      String
+  oldValue   String?
+  newValue   String?
+  by         String
+  at         DateTime @default(now())
+
+  @@index([entityType, entityId, at])
+}

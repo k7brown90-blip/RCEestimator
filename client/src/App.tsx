@@ -24,6 +24,8 @@ import { SigningModePage } from "./pages/SigningModePage";
 import { TrucksPage } from "./pages/TrucksPage";
 import { PurchasingPage } from "./pages/PurchasingPage";
 import { MessagesPage } from "./pages/MessagesPage";
+import { ProjectsPage } from "./pages/commercial/ProjectsPage";
+import { ProjectPage } from "./pages/commercial/ProjectPage";
 
 /** PUNCHLIST C6: the shell's catch-all — an unknown path inside the app said nothing before this. */
 function NotFoundPage() {
@@ -119,6 +121,10 @@ function App() {
                 <Route path="/purchasing" element={<PurchasingPage />} />
                 <Route path="/inventory" element={<RedirectInventoryToPurchasing />} />
                 <Route path="/settings" element={<SettingsPage />} />
+                {/* Commercial estimating (build plan 2026-11-29 M1): the project list and one project. */}
+                <Route path="/commercial" element={<ProjectsPage />} />
+                <Route path="/commercial/projects" element={<Navigate to="/commercial" replace />} />
+                <Route path="/commercial/projects/:projectId" element={<ProjectPage />} />
                 {/* PUNCHLIST C6: an unknown path inside the shell used to render an empty card —
                     nothing said the URL was wrong or offered a way back. */}
                 <Route path="*" element={<NotFoundPage />} />

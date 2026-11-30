@@ -163,6 +163,7 @@ import { findCustomerMatches, findLeadMatches } from "./services/customerMatch";
 import { KNOWN_JURISDICTION_IDS } from "./services/jurisdictionResolver";
 import { requireWebhookSecret } from "./middleware/webhookSecret";
 import { bookingChatRouter } from "./routes/bookingChat";
+import { commercialRouter } from "./commercial/routes";
 import {
   confirmBooking, deleteHoldForLead, deleteLeadPhoto, loadLeadChatView, releaseHold, releaseHoldIfHeld,
 } from "./services/bookingChat/officeActions";
@@ -1535,6 +1536,8 @@ app.use("/booking-chat", bookingChatRouter);
 // ─── HEALTH RECORD PWA (per-technician bearer auth, not the CRM session) ─────
 app.use("/health-record", healthRecordTechRouter);
 app.use("/financials", financialsRouter);
+// Commercial estimating (build plan 2026-11-29): the ONE mount line. Owner PIN and owner/admin/office logins only (src/commercial/access.ts).
+app.use("/commercial", commercialRouter);
 // Bank statements (Kyle, 2026-09-20): the account registry, manual statement uploads, the
 // classification queue and the confirmations — /bank/*. Session-only; money, so it sits with
 // Financials (routes/bank.ts says why not Purchasing).

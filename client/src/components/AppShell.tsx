@@ -9,11 +9,12 @@ import { useHubStreamConnection } from "../lib/hubStream";
 import { DebugSidebar } from "./DebugSidebar";
 import { DrawerHost } from "./drawers/DrawerHost";
 import { GlobalSearchButton, GlobalSearchPanel } from "./GlobalSearch";
+import { commercialEntryVisible } from "../../../shared/commercial/constants";
 
 // Ordered to follow the funnel: a lead becomes an appointment on the calendar,
 // then a job, and the account is the ledger all of it rolls up into.
 type NavBadge = "leads" | "messages";
-const nav: Array<{ to: string; label: string; badge?: NavBadge; primary?: boolean; short?: string }> = [
+const nav: Array<{ to: string; label: string; badge?: NavBadge; primary?: boolean; short?: string; commercial?: boolean }> = [
   { to: "/dashboard", label: "Dashboard" },
   { to: "/leads", label: "Leads", badge: "leads" },
   // Messages (work order agent-team, U3): every conversation and what is waiting for approval. The badge is
@@ -58,6 +59,9 @@ const nav: Array<{ to: string; label: string; badge?: NavBadge; primary?: boolea
   // Marketing email — lists, the composer, and what each send did
   // (Kyle, 2026-09-02: "set up an email campaigns tab").
   { to: "/campaigns", label: "Campaigns" },
+  // Commercial estimating (build plan 2026-11-29 M1, ruling G3): shown only to the owner PIN and owner / admin / office logins.
+  // Not a phone-bar tab (the bar never grows); on a phone it is in the More sheet.
+  { to: "/commercial", label: "Commercial", commercial: true },
   { to: "/settings", label: "Settings" },
 ];
 
@@ -80,7 +84,6 @@ const nav: Array<{ to: string; label: string; badge?: NavBadge; primary?: boolea
  * happens from the job's drawer. One `primary` flag flips it back.
  */
 const MOBILE_PRIMARY = nav.filter((item) => item.primary);
-const MOBILE_MORE = nav.filter((item) => !item.primary);
 
 function NavItem({ to, label, badge }: { to: string; label: string; badge?: number }) {
   return (
@@ -123,6 +126,11 @@ export function AppShell({ children }: PropsWithChildren) {
   // component that needs it. Sign out also empties the query cache, so the next person to sign in
   // never sees the previous person's cached screens or session.
   const session = useSession();
+  // The Commercial entry is hidden only when the session is KNOWN and may not open it (a tech login, the AI admin). While the
+  // session is loading or could not be read it shows - the server's guard is the authority (session.ts: unknown means allowed).
+  const showCommercial = commercialEntryVisible(session);
+  const visibleNav = nav.filter((item) => !item.commercial || showCommercial);
+  const mobileMore = visibleNav.filter((item) => !item.primary);
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const signOut = () => {
@@ -144,8 +152,8 @@ export function AppShell({ children }: PropsWithChildren) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [moreOpen]);
-  const moreHoldsCurrentRoute = MOBILE_MORE.some((item) => pathname.startsWith(item.to));
-  const moreBadge = MOBILE_MORE.reduce((n, item) => n + badgeFor(item), 0);
+  const moreHoldsCurrentRoute = mobileMore.some((item) => pathname.startsWith(item.to));
+  const moreBadge = mobileMore.reduce((n, item) => n + badgeFor(item), 0);
 
   // Global search (2026-09-20, drawers plan Phase 5). Open state is the PATHNAME it was opened
   // on: a result that navigates (an account) changes the pathname and the panel is closed by
@@ -176,7 +184,7 @@ export function AppShell({ children }: PropsWithChildren) {
           <span className="font-heading text-sm font-semibold tracking-wide text-rce-navText">RCE ESTIMATING</span>
         </div>
         <GlobalSearchButton variant="sidebar" onOpen={openSearch} />
-        {nav.map((item) => (
+        {visibleNav.map((item) => (
           <NavItem key={item.to} to={item.to} label={item.label} badge={badgeFor(item) || undefined} />
         ))}
       </aside>
@@ -241,7 +249,7 @@ export function AppShell({ children }: PropsWithChildren) {
               <button type="button" className="text-xs text-rce-muted" onClick={() => setMoreOpen(false)}>Close</button>
             </div>
             <div className="grid grid-cols-2 gap-2">
-              {MOBILE_MORE.map((item) => (
+              {mobileMore.map((item) => (
                 <NavLink
                   key={item.to}
                   to={item.to}
