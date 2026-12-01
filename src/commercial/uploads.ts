@@ -4,6 +4,10 @@
  * an S3 multipart upload (and a ComUpload row) alive between them.
  *
  *   POST   /projects/:projectId/uploads          start: project, kind, name, type, totalBytes -> { uploadId, partBytes, totalParts }
+ *   POST   /neca/uploads                         start, for a NECA edition's source PDF (M2; power commercial_neca_import): code, title,
+ *                                                name, type, totalBytes. The same parts / complete / cancel routes below carry it - there
+ *                                                is ONE uploader. Stored under neca/; complete creates the staged NecaEdition + history +
+ *                                                an import ComJob in one transaction instead of a BidFile.
  *   PUT    /uploads/:uploadId/parts/:partNumber  one part, application/octet-stream, streamed to the bucket (never held whole)
  *   POST   /uploads/:uploadId/complete           join the parts, then BidFile + history + ComJob in ONE transaction, then queue the check
  *   DELETE /uploads/:uploadId                    cancel: abort the bucket's multipart upload; nothing is stored
@@ -19,7 +23,9 @@
  *                                   `open -> aborted` the same way, so exactly one of them wins and only the winner touches storage
  *   ComUpload completed complete  - `completing -> completed` inside the same transaction that creates the BidFile
  *   ComUpload aborted  cancel / a failed complete that still owns the row / the worker's sweep (sweep.ts)
- *   BidFile create     complete   - the only place a BidFile is created
+ *   BidFile create     complete   - the only place a BidFile is created (target PROJECT)
+ *   NecaEdition create complete   - the only place an edition is created (target NECA); refused, with the reason, when the PDF's sha256
+ *                                   matches a staged or active edition or the code is taken - and then the stored object is removed
  *
  * sha256: Node's hash cannot be saved between requests, so the running hash lives in this program's memory (committed per part,
  * only after the part succeeded). If the program restarted mid-upload the hash is lost and BidFile.sha256 stays null; the
@@ -28,7 +34,7 @@
 import { createHash, randomUUID, type Hash } from "node:crypto";
 import { Transform } from "node:stream";
 import express from "express";
-import type { ComUpload } from "@prisma/client";
+import { Prisma, type ComUpload } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "../lib/prisma";
 import { actorNameOf } from "../lib/actorName";
@@ -42,9 +48,13 @@ import {
   STORAGE_REFUSED_TEXT,
   UPLOAD_PART_BYTES,
 } from "../../shared/commercial/constants";
+import { NECA_EDITION_CODE_PATTERN, NECA_EDITION_CODE_TEXT, NECA_IMPORT_JOB, NECA_MAX_UPLOAD_BYTES, NECA_OVER_LIMIT_TEXT } from "../../shared/commercial/neca";
+import { CRM_POWERS } from "../../shared/crmPowers";
+import { hasKylePower, requireKylePower } from "../middleware/kylePowers";
 import { writeHistory } from "./history";
-import { createJob, queueFileCheck } from "./jobs";
+import { createJob, hashStored, queueFileCheck, queueNecaImport } from "./jobs";
 import { fileViewFor } from "./fileView";
+import { necaEditionView } from "./necaViews";
 import { getStorage, STORAGE_NOT_SET_UP_MESSAGE } from "./storage";
 import { guardStorage } from "./storageGuard";
 import { cleanupQuietly, logStorageError } from "./storageLog";
@@ -156,18 +166,73 @@ uploadRouter.post("/projects/:projectId/uploads", asyncHandler(async (req, res) 
 
   const storageKey = `projects/${project.id}/${randomUUID()}`;
   const by = await actorNameOf(req);
-  const s3UploadId = await guardStorage("starting an upload", () => storage.createMultipartUpload(storageKey, { contentType: mime }), { projectId: project.id });
+  await beginUpload(res, storage, storageKey, mime, { projectId: project.id, target: "PROJECT", category: body.kind, originalName, mime, totalBytes: body.totalBytes, createdBy: by });
+}));
+
+/** The shared tail of both starts: open the bucket's multipart upload, record the ComUpload row (or give the bucket's upload back), answer. */
+async function beginUpload(
+  res: express.Response,
+  storage: NonNullable<ReturnType<typeof getStorage>>,
+  storageKey: string,
+  mime: string,
+  data: Omit<Parameters<typeof prisma.comUpload.create>[0]["data"], "storageKey" | "s3UploadId">,
+): Promise<void> {
+  const s3UploadId = await guardStorage("starting an upload", () => storage.createMultipartUpload(storageKey, { contentType: mime }), { storageKey });
   let upload: ComUpload;
   try {
-    upload = await prisma.comUpload.create({
-      data: { projectId: project.id, category: body.kind, storageKey, s3UploadId, originalName, mime, totalBytes: body.totalBytes, createdBy: by },
-    });
+    upload = await prisma.comUpload.create({ data: { ...data, storageKey, s3UploadId } as Prisma.ComUploadUncheckedCreateInput });
   } catch (err) {
     await cleanupQuietly("abandoning an upload that could not be recorded", () => storage.abortMultipartUpload(storageKey, s3UploadId), { storageKey });
     throw err;
   }
   forgetStaleHashes();
-  res.status(201).json({ uploadId: upload.id, partBytes, totalParts: Math.ceil(body.totalBytes / partBytes) });
+  res.status(201).json({ uploadId: upload.id, partBytes, totalParts: Math.ceil(upload.totalBytes / partBytes) });
+}
+
+const necaStartSchema = z.object({
+  code: z.string().trim().regex(NECA_EDITION_CODE_PATTERN, NECA_EDITION_CODE_TEXT),
+  title: z.string().trim().min(1, "Give the edition a title.").max(200, "Keep the title under 200 characters."),
+  name: z.string().min(1, "The file has no name.").max(1000),
+  type: z.string().max(200).optional(),
+  totalBytes: z.number("The file's size is missing.").int("The file's size must be a whole number of bytes.").min(0),
+});
+
+/** Start the upload of a NECA edition's source PDF. Needs the commercial_neca_import power; the route is mounted behind requireCommercialAccess like every other. */
+uploadRouter.post("/neca/uploads", requireKylePower("commercial_neca_import"), asyncHandler(async (req, res) => {
+  const storage = getStorage();
+  if (!storage) {
+    res.status(503).json({ error: STORAGE_NOT_SET_UP_MESSAGE });
+    return;
+  }
+  const parsed = necaStartSchema.safeParse(req.body);
+  if (!parsed.success) { res.status(400).json({ error: parsed.error.issues[0]?.message ?? "Check the edition code, title and file." }); return; }
+  const body = parsed.data;
+  const claimed = (body.type ?? "").split(";")[0].trim().toLowerCase();
+  const originalName = cleanFileName(body.name);
+  if (claimed !== "application/pdf") {
+    res.status(415).json({ error: `The NECA manual must be a PDF. This file is ${claimed || "of an unknown type"}.` });
+    return;
+  }
+  if (body.totalBytes === 0) { res.status(400).json({ error: "That file is empty." }); return; }
+  // The manual is about 25 MB: the NECA upload has its own, smaller cap (the 500 MB limit is for drawings).
+  if (body.totalBytes > Math.min(maxUploadBytes, NECA_MAX_UPLOAD_BYTES)) { res.status(413).json({ error: body.totalBytes > maxUploadBytes ? OVER_LIMIT_TEXT : NECA_OVER_LIMIT_TEXT }); return; }
+  // The code is checked again when the upload completes (the database's unique index is the real guard); this is the early answer.
+  if (await prisma.necaEdition.findUnique({ where: { code: body.code }, select: { id: true } })) {
+    res.status(409).json({ error: `An edition with the code ${body.code} already exists. Use a different code, or discard that edition first.` });
+    return;
+  }
+  const by = await actorNameOf(req);
+  await beginUpload(res, storage, `neca/${randomUUID()}`, "application/pdf", {
+    projectId: null,
+    target: "NECA",
+    necaCode: body.code,
+    necaTitle: body.title,
+    category: "OTHER",
+    originalName,
+    mime: "application/pdf",
+    totalBytes: body.totalBytes,
+    createdBy: by,
+  });
 }));
 
 // ─── One part ──────────────────────────────────────────────────────────────────────────────────────
@@ -186,6 +251,7 @@ uploadRouter.put("/uploads/:uploadId/parts/:partNumber", asyncHandler(async (req
   }
   let upload = await prisma.comUpload.findUnique({ where: { id: readParam(req, "uploadId") } });
   if (!upload) { res.status(404).json({ error: "That upload was not found." }); return; }
+  if (refuseWithoutNecaPower(req, res, upload)) return;
   if (upload.state !== "open") { res.status(409).json({ error: "This upload is no longer open. Start the upload again." }); return; }
   const n = partNumberOf(req);
   if (n === null) { res.status(400).json({ error: "That is not a part number." }); return; }
@@ -333,6 +399,18 @@ class UploadConflict extends Error {
   readonly statusCode = 409;
 }
 
+/** A NECA edition's upload carries the commercial_neca_import power on every route that touches it, not only the start. */
+function refuseWithoutNecaPower(req: express.Request, res: express.Response, upload: ComUpload): boolean {
+  if (upload.target !== "NECA" || hasKylePower(req, "commercial_neca_import")) return false;
+  res.status(403).json({ error: CRM_POWERS.commercial_neca_import.reason });
+  return true;
+}
+
+/** The edition could not be recorded: the PDF was already imported (a staged or active edition has its sha256) or the code is taken. */
+class NecaRefused extends Error {
+  readonly statusCode = 409;
+}
+
 const ALREADY_FINISHED_TEXT = "This upload already finished — use Remove file.";
 const ARCHIVED_WHILE_UPLOADING_TEXT = "This project was archived while the file was uploading. Restore it before adding files.";
 
@@ -344,10 +422,17 @@ uploadRouter.post("/uploads/:uploadId/complete", asyncHandler(async (req, res) =
   }
   const upload = await prisma.comUpload.findUnique({ where: { id: readParam(req, "uploadId") } });
   if (!upload) { res.status(404).json({ error: "That upload was not found." }); return; }
+  if (refuseWithoutNecaPower(req, res, upload)) return;
   const fileId = upload.storageKey.split("/").pop() ?? "";
 
   if (upload.state === "completed") {
-    // The answer to an earlier "complete" was lost and the page asked again: hand back the same file.
+    // The answer to an earlier "complete" was lost and the page asked again: hand back the same file (or edition).
+    if (upload.target === "NECA") {
+      const edition = await prisma.necaEdition.findUnique({ where: { id: fileId } });
+      if (!edition) { res.status(409).json({ error: "That edition was discarded after it was uploaded." }); return; }
+      res.json(await necaEditionView(edition));
+      return;
+    }
     const file = await prisma.bidFile.findUnique({ where: { id: fileId } });
     if (!file) { res.status(409).json({ error: "That file was removed after it was uploaded." }); return; }
     res.json(await fileViewFor(file));
@@ -376,9 +461,9 @@ uploadRouter.post("/uploads/:uploadId/complete", asyncHandler(async (req, res) =
   const release = async (next: "open" | "aborted"): Promise<boolean> =>
     (await prisma.comUpload.updateMany({ where: { id: upload.id, state: "completing" }, data: { state: next } })).count > 0;
 
-  // The project may have been archived while the file was going up.
-  const project = await prisma.comProject.findUnique({ where: { id: upload.projectId }, select: { status: true } });
-  if (!project || project.status !== "ACTIVE") {
+  // The project may have been archived while the file was going up. (A NECA edition's PDF belongs to no project.)
+  const project = upload.projectId ? await prisma.comProject.findUnique({ where: { id: upload.projectId }, select: { status: true } }) : null;
+  if (upload.target !== "NECA" && (!project || project.status !== "ACTIVE")) {
     await cleanupQuietly("abandoning an upload for an archived project", () => storage.abortMultipartUpload(upload.storageKey, upload.s3UploadId), { uploadId: upload.id });
     await release("aborted");
     heldHashes.delete(upload.id);
@@ -416,8 +501,74 @@ uploadRouter.post("/uploads/:uploadId/complete", asyncHandler(async (req, res) =
   }
 
   const held = heldHashes.get(upload.id);
-  const sha256 = held && held.bytes === upload.totalBytes ? held.hash.copy().digest("hex") : null;
+  let sha256 = held && held.bytes === upload.totalBytes ? held.hash.copy().digest("hex") : null;
   const by = await actorNameOf(req);
+
+  if (upload.target === "NECA") {
+    // An edition is judged by its fingerprint, so one that lost its running hash (the program restarted mid-upload) reads the object back.
+    if (!sha256) {
+      try {
+        sha256 = await guardStorage("fingerprinting a finished upload", () => hashStored(storage, upload.storageKey), { uploadId: upload.id });
+      } catch (err) {
+        await discardObject();
+        throw err;
+      }
+    }
+    const fingerprint = sha256;
+    let necaCreated;
+    try {
+      necaCreated = await prisma.$transaction(async (tx) => {
+        const claimed = await tx.comUpload.updateMany({ where: { id: upload.id, state: "completing" }, data: { state: "completed" } });
+        if (claimed.count === 0) throw new UploadConflict("This upload was finished or cancelled by someone else.");
+        const same = await tx.necaEdition.findFirst({ where: { sourceFileSha256: fingerprint, status: { in: ["staged", "active"] } } });
+        if (same) {
+          throw new NecaRefused(`This PDF was already imported as the ${same.status === "active" ? "active" : "staged"} edition ${same.code}. Open that edition, or discard it first to import the file again.`);
+        }
+        const code = upload.necaCode ?? "";
+        if (await tx.necaEdition.findUnique({ where: { code }, select: { id: true } })) {
+          throw new NecaRefused(`An edition with the code ${code} already exists. Use a different code, or discard that edition first.`);
+        }
+        const edition = await tx.necaEdition.create({
+          data: {
+            id: fileId,
+            code,
+            title: upload.necaTitle ?? code,
+            sourceFileSha256: fingerprint,
+            sourceFileName: upload.originalName,
+            sourceBytes: upload.totalBytes,
+            storageKey: upload.storageKey,
+            importedBy: upload.createdBy,
+          },
+        });
+        await writeHistory(
+          [{ entityType: "NecaEdition", entityId: edition.id, field: "edition", oldValue: null, newValue: `${edition.code} (${upload.originalName}) uploaded for import` }],
+          by,
+          tx,
+        );
+        const job = await createJob({ kind: NECA_IMPORT_JOB, subjectType: "NecaEdition", subjectId: edition.id }, tx);
+        return { edition, job };
+      });
+    } catch (err) {
+      // UploadConflict: the row was taken from us, so the object is not ours to delete. Anything else (a refusal, a failure): nothing was
+      // recorded, so the object belongs to no edition - discardObject removes it only if this attempt still owns the row.
+      if (!(err instanceof UploadConflict)) await discardObject();
+      // Two uploads finishing together with the same code: the database's unique index refuses the second, with the same sentence as the check.
+      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") {
+        throw new NecaRefused(`An edition with the code ${upload.necaCode ?? ""} already exists. Use a different code, or discard that edition first.`);
+      }
+      throw err;
+    }
+    heldHashes.delete(upload.id);
+    const queued = await queueNecaImport(necaCreated.job);
+    res.status(201).json(await necaEditionView(necaCreated.edition, queued));
+    return;
+  }
+  const projectId = upload.projectId;
+  if (!projectId) {
+    await discardObject();
+    res.status(409).json({ error: "This upload belongs to no project." });
+    return;
+  }
 
   let created;
   try {
@@ -427,7 +578,7 @@ uploadRouter.post("/uploads/:uploadId/complete", asyncHandler(async (req, res) =
       const file = await tx.bidFile.create({
         data: {
           id: fileId,
-          projectId: upload.projectId,
+          projectId,
           category: upload.category,
           storageKey: upload.storageKey,
           sha256,
@@ -438,7 +589,7 @@ uploadRouter.post("/uploads/:uploadId/complete", asyncHandler(async (req, res) =
         },
       });
       await writeHistory(
-        [{ entityType: "ComProject", entityId: upload.projectId, field: "files", oldValue: null, newValue: `${upload.originalName} (${FILE_KIND_LABELS[upload.category]})` }],
+        [{ entityType: "ComProject", entityId: projectId, field: "files", oldValue: null, newValue: `${upload.originalName} (${FILE_KIND_LABELS[upload.category]})` }],
         by,
         tx,
       );
@@ -467,6 +618,7 @@ uploadRouter.delete("/uploads/:uploadId", asyncHandler(async (req, res) => {
   }
   const upload = await prisma.comUpload.findUnique({ where: { id: readParam(req, "uploadId") } });
   if (!upload) { res.status(404).json({ error: "That upload was not found." }); return; }
+  if (refuseWithoutNecaPower(req, res, upload)) return;
   if (upload.state === "completed" || upload.state === "completing") { res.status(409).json({ error: ALREADY_FINISHED_TEXT }); return; }
   if (upload.state === "open") {
     // CLAIM the row (open -> aborted) before touching storage; complete claims it the other way. Only the winner calls the bucket.

@@ -14,7 +14,9 @@ import type { ObjectStorage } from "./storage";
 import { COMMERCIAL_LOG_SOURCE, errorFacts } from "./storageLog";
 
 export const BACKUP_NOT_SET_UP_MESSAGE = "Backup location not set up yet";
-export const BACKUP_PREFIX = "projects/";
+/** Project files, and the NECA editions' source PDFs (M2) - the PDF behind an approved edition is as irreplaceable as a drawing. */
+export const BACKUP_PREFIXES = ["projects/", "neca/"] as const;
+export const BACKUP_PREFIX = BACKUP_PREFIXES[0];
 const SOURCE_MODIFIED_KEY = "source-modified";
 
 export interface BackupSummary {
@@ -58,7 +60,8 @@ async function copyAll(source: ObjectStorage | null, destination: ObjectStorage 
   }
 
   const summary: BackupSummary = { ran: true, copied: 0, skipped: 0, failed: 0 };
-  const objects = await source.list(BACKUP_PREFIX);
+  const objects: Awaited<ReturnType<ObjectStorage["list"]>> = [];
+  for (const prefix of BACKUP_PREFIXES) objects.push(...(await source.list(prefix)));
   for (const object of objects) {
     const modified = object.lastModified?.toISOString() ?? "";
     try {

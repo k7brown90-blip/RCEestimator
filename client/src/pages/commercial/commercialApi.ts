@@ -59,6 +59,9 @@ export interface BidFileView {
   job: ComJobView | null;
 }
 
+export type { NecaEditionView } from "./necaApi";
+import type { NecaEditionView } from "./necaApi";
+
 export interface ComHistoryRow {
   id: string;
   field: string;
@@ -89,6 +92,57 @@ export class PartError extends Error {
     super(message);
     this.name = "PartError";
     this.retryable = retryable;
+  }
+}
+
+/**
+ * The ONE upload loop: send the file in parts (each part retried), then complete; a cancel or a failure tells the server to abort.
+ * A project file (`commercialApi.uploadFile`) and a NECA edition's PDF (`commercialApi.uploadNecaEdition`) both run through it -
+ * they differ only in how the upload is started and what "complete" hands back.
+ */
+async function runUpload<T>(
+  file: File,
+  start: () => Promise<UploadStarted>,
+  complete: (uploadId: string) => Promise<T>,
+  options: { onProgress?: (fraction: number) => void; signal?: AbortSignal; onCompleting?: () => void },
+): Promise<T> {
+  const { onProgress, signal, onCompleting } = options;
+  if (signal?.aborted) throw new UploadCancelled();
+  const started = await start();
+  const abortQuietly = () => commercialApi.abortUpload(started.uploadId).catch(() => undefined);
+  try {
+    let sentBytes = 0;
+    for (let n = 1, at = 0; at < file.size; n += 1, at += started.partBytes) {
+      if (signal?.aborted) throw new UploadCancelled(); // cancelled between parts: send no more
+      const blob = file.slice(at, at + started.partBytes);
+      for (let attempt = 1; ; attempt += 1) {
+        try {
+          await commercialApi.uploadPart(started.uploadId, n, blob, (loaded) => onProgress?.((sentBytes + loaded) / file.size), signal);
+          break;
+        } catch (err) {
+          if (err instanceof UploadCancelled || signal?.aborted) throw new UploadCancelled();
+          const retryable = !(err instanceof PartError) || err.retryable;
+          if (!retryable || attempt >= UPLOAD_PART_RETRIES) throw err;
+        }
+      }
+      sentBytes += blob.size;
+      onProgress?.(sentBytes / file.size);
+    }
+    // Once "Cancel upload" is pressed, "complete" is never sent - not the first time and not on a retry.
+    if (signal?.aborted) throw new UploadCancelled();
+    // "Complete" is safe to repeat (the server hands back the same file), so it is retried like a part.
+    for (let attempt = 1; ; attempt += 1) {
+      if (signal?.aborted) throw new UploadCancelled();
+      if (attempt === 1) onCompleting?.(); // from here the row is "Finishing…" and can no longer be cancelled
+      try {
+        return await complete(started.uploadId);
+      } catch (err) {
+        if (attempt >= UPLOAD_PART_RETRIES || !(err instanceof Error) || /Session expired/.test(err.message)) throw err;
+      }
+    }
+  } catch (err) {
+    await abortQuietly();
+    throw err;
   }
 }
 
@@ -159,51 +213,38 @@ export const commercialApi = {
    * request lasts long. If the person cancels (`signal`), the parts stop and the server is told to abort - nothing is stored. If the
    * upload fails for good, the server is told to abort too, so a failed upload leaves nothing behind.
    */
-  uploadFile: async (
+  uploadFile: (
     projectId: string,
     kind: BidFileKind,
     file: File,
     options: { onProgress?: (fraction: number) => void; signal?: AbortSignal; onCompleting?: () => void } = {},
-  ): Promise<BidFileView> => {
-    const { onProgress, signal, onCompleting } = options;
-    if (signal?.aborted) throw new UploadCancelled();
-    const started = await commercialApi.startUpload(projectId, { kind, name: file.name, type: file.type || "application/octet-stream", totalBytes: file.size });
-    const abortQuietly = () => commercialApi.abortUpload(started.uploadId).catch(() => undefined);
-    try {
-      let sentBytes = 0;
-      for (let n = 1, at = 0; at < file.size; n += 1, at += started.partBytes) {
-        if (signal?.aborted) throw new UploadCancelled(); // cancelled between parts: send no more
-        const blob = file.slice(at, at + started.partBytes);
-        for (let attempt = 1; ; attempt += 1) {
-          try {
-            await commercialApi.uploadPart(started.uploadId, n, blob, (loaded) => onProgress?.((sentBytes + loaded) / file.size), signal);
-            break;
-          } catch (err) {
-            if (err instanceof UploadCancelled || signal?.aborted) throw new UploadCancelled();
-            const retryable = !(err instanceof PartError) || err.retryable;
-            if (!retryable || attempt >= UPLOAD_PART_RETRIES) throw err;
-          }
-        }
-        sentBytes += blob.size;
-        onProgress?.(sentBytes / file.size);
-      }
-      // Once "Cancel upload" is pressed, "complete" is never sent - not the first time and not on a retry.
-      if (signal?.aborted) throw new UploadCancelled();
-      // "Complete" is safe to repeat (the server hands back the same file), so it is retried like a part.
-      for (let attempt = 1; ; attempt += 1) {
-        if (signal?.aborted) throw new UploadCancelled();
-        if (attempt === 1) onCompleting?.(); // from here the row is "Finishing…" and can no longer be cancelled
-        try {
-          return await commercialApi.completeUpload(started.uploadId);
-        } catch (err) {
-          if (attempt >= UPLOAD_PART_RETRIES || !(err instanceof Error) || /Session expired/.test(err.message)) throw err;
-        }
-      }
-    } catch (err) {
-      await abortQuietly();
-      throw err;
-    }
-  },
+  ): Promise<BidFileView> =>
+    runUpload(
+      file,
+      () => commercialApi.startUpload(projectId, { kind, name: file.name, type: file.type || "application/octet-stream", totalBytes: file.size }),
+      (uploadId) => commercialApi.completeUpload(uploadId),
+      options,
+    ),
+
+  /**
+   * A NECA edition's source PDF: the same upload loop, started at POST /commercial/neca/uploads (power commercial_neca_import). "Complete"
+   * creates the staged edition and queues its import, and hands the edition back.
+   */
+  uploadNecaEdition: (
+    input: { code: string; title: string },
+    file: File,
+    options: { onProgress?: (fraction: number) => void; signal?: AbortSignal; onCompleting?: () => void } = {},
+  ): Promise<NecaEditionView> =>
+    runUpload(
+      file,
+      () =>
+        request<UploadStarted>("/commercial/neca/uploads", {
+          method: "POST",
+          body: JSON.stringify({ code: input.code, title: input.title, name: file.name, type: file.type || "application/pdf", totalBytes: file.size }),
+        }),
+      (uploadId) => request<NecaEditionView>(`/commercial/uploads/${uploadId}/complete`, { method: "POST" }),
+      options,
+    ),
 
   /** Download through the CRM (the session goes in the header, never the URL) and hand the browser a saved file. */
   downloadFile: async (file: Pick<BidFileView, "id" | "originalName">): Promise<void> => {

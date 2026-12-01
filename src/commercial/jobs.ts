@@ -9,7 +9,7 @@ import type { ComJob, Prisma } from "@prisma/client";
 import { prisma } from "../lib/prisma";
 import { FILE_CHECK_JOB, STORAGE_READ_BACK_TEXT } from "../../shared/commercial/constants";
 import { countPdfPages, PdfReadError, type CountPagesOptions } from "./pdfPages";
-import { getQueue, QUEUE_FILE_CHECK } from "./queue";
+import { getQueue, QUEUE_FILE_CHECK, QUEUE_NECA_IMPORT } from "./queue";
 import type { ObjectStorage } from "./storage";
 import { COMMERCIAL_LOG_SOURCE, errorFacts, logStorageError } from "./storageLog";
 import { logSystemEvent } from "../services/systemEvents";
@@ -119,7 +119,20 @@ export async function queueFileCheck(job: ComJob): Promise<ComJob> {
   return job;
 }
 
-async function hashStored(storage: ObjectStorage, key: string): Promise<string> {
+/** Hand an already-created NECA import job to the queue. A queue that is down fails the job on screen; the stored PDF stands, and the edition can be discarded. */
+export async function queueNecaImport(job: ComJob): Promise<ComJob> {
+  try {
+    await getQueue().send(QUEUE_NECA_IMPORT, { jobId: job.id });
+  } catch (err) {
+    console.error("[commercial] could not queue the NECA import:", err);
+    logSystemEvent("error", COMMERCIAL_LOG_SOURCE, "The NECA import could not be sent to the queue.", { jobId: job.id, ...errorFacts(err) });
+    await markFailed(job.id, "The import worker could not be reached. Discard this edition and import it again.");
+    return (await prisma.comJob.findUnique({ where: { id: job.id } })) ?? job;
+  }
+  return job;
+}
+
+export async function hashStored(storage: ObjectStorage, key: string): Promise<string> {
   const hash = createHash("sha256");
   for await (const chunk of await storage.get(key)) hash.update(chunk as Buffer);
   return hash.digest("hex");

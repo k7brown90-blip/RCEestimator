@@ -18,7 +18,6 @@
  * The browser never talks to the bucket (C0 ruling 1d): uploads (in parts) and downloads stream through these routes, so the
  * login is checked on every byte. Any bucket error is logged (source "commercial") and answered with one plain sentence.
  */
-import { pipeline } from "node:stream/promises";
 import express from "express";
 import type { ComProject } from "@prisma/client";
 import { z } from "zod";
@@ -36,16 +35,19 @@ import { requireCommercialAccess } from "./access";
 import { fileView, latestCheckJobs } from "./fileView";
 import { historyFor, historyText, writeHistory, type HistoryEntry } from "./history";
 import { jobView } from "./jobs";
-import { getStorage, STORAGE_NOT_SET_UP_MESSAGE, StorageNotFoundError } from "./storage";
+import { getStorage, STORAGE_NOT_SET_UP_MESSAGE } from "./storage";
 import { guardStorage } from "./storageGuard";
-import { logStorageError } from "./storageLog";
+import { streamStoredObject } from "./streamObject";
+import { necaRouter } from "./necaRoutes";
 import { uploadRouter } from "./uploads";
 
 export { setMaxUploadBytesForTests, setPartBytesForTests } from "./uploads";
+export { parseRange } from "./streamObject";
 
 export const commercialRouter = express.Router();
 commercialRouter.use(requireCommercialAccess);
 commercialRouter.use(uploadRouter);
+commercialRouter.use("/neca", necaRouter);
 
 // ─── Projects ───────────────────────────────────────────────────────────────────────────────────
 
@@ -216,28 +218,6 @@ commercialRouter.get("/projects/:projectId/files", asyncHandler(async (req, res)
   res.json(files.map((f) => fileView(f, jobs.get(f.id) ?? null)));
 }));
 
-/** `Range: bytes=a-b` (one range) against an object `size` bytes long. null: no usable range header. "bad": unsatisfiable. */
-export function parseRange(header: string | undefined, size: number): { start: number; end: number } | "bad" | null {
-  if (!header) return null;
-  const m = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
-  if (!m) return null; // not a form we serve; a plain full response is always allowed
-  const [, a, b] = m;
-  if (a === "" && b === "") return null;
-  let start: number;
-  let end: number;
-  if (a === "") {
-    const suffix = Number(b);
-    if (suffix === 0) return "bad";
-    start = Math.max(0, size - suffix);
-    end = size - 1;
-  } else {
-    start = Number(a);
-    end = b === "" ? size - 1 : Math.min(Number(b), size - 1);
-  }
-  if (start >= size || start > end) return "bad";
-  return { start, end };
-}
-
 commercialRouter.get("/files/:fileId/download", asyncHandler(async (req, res) => {
   const storage = getStorage();
   if (!storage) {
@@ -246,40 +226,12 @@ commercialRouter.get("/files/:fileId/download", asyncHandler(async (req, res) =>
   }
   const file = await prisma.bidFile.findUnique({ where: { id: readParam(req, "fileId") } });
   if (!file) { res.status(404).json({ error: "That file was not found." }); return; }
-  const head = await guardStorage("looking up a file to download", () => storage.head(file.storageKey), { fileId: file.id });
-  if (!head) { res.status(404).json({ error: "That file is not in storage." }); return; }
-  const size = head.bytes;
-
-  const range = parseRange(req.headers.range, size);
-  if (range === "bad") {
-    res.setHeader("Content-Range", `bytes */${size}`);
-    res.status(416).json({ error: "That part of the file does not exist." });
-    return;
-  }
-  let body;
-  try {
-    body = await guardStorage("reading a file to download", () => storage.get(file.storageKey, range ?? undefined), { fileId: file.id });
-  } catch (err) {
-    if (err instanceof StorageNotFoundError) { res.status(404).json({ error: "That file is not in storage." }); return; }
-    throw err;
-  }
-  const asciiName = file.originalName.replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_");
-  res.setHeader("Accept-Ranges", "bytes");
-  res.setHeader("Content-Type", file.mime);
-  res.setHeader("Content-Disposition", `attachment; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(file.originalName)}`);
-  res.setHeader("X-Content-Type-Options", "nosniff");
-  res.setHeader("ETag", `"${file.sha256 ?? file.id}"`);
-  res.setHeader("Cache-Control", "private, no-store");
-  if (range) {
-    res.status(206);
-    res.setHeader("Content-Range", `bytes ${range.start}-${range.end}/${size}`);
-    res.setHeader("Content-Length", String(range.end - range.start + 1));
-  } else {
-    res.setHeader("Content-Length", String(size));
-  }
-  await pipeline(body, res).catch((err: unknown) => {
-    // A closed tab ends the stream (premature close): nothing to report. Anything else is the bucket failing mid-file: log it.
-    if ((err as { code?: string } | null)?.code !== "ERR_STREAM_PREMATURE_CLOSE") logStorageError("streaming a file to download", err, { fileId: file.id });
+  await streamStoredObject(req, res, storage, {
+    storageKey: file.storageKey,
+    mime: file.mime,
+    fileName: file.originalName,
+    etag: file.sha256 ?? file.id,
+    logExtra: { fileId: file.id },
   });
 }));
 

@@ -22,10 +22,12 @@ const ACCEPT: Record<BidFileKind, string | undefined> = {
   OTHER: undefined,
 };
 
-interface LocalUpload {
+export interface LocalUpload {
   key: string;
   name: string;
   kind: BidFileKind;
+  /** What the row says instead of the kind's name (a NECA edition's PDF is not a project file kind). */
+  label?: string;
   bytes: number;
   progress: number;
   error: string | null;
@@ -237,7 +239,7 @@ export function UploadingRow({ upload, onDismiss, onCancel }: { upload: LocalUpl
     <li className="flex flex-wrap items-center justify-between gap-3 py-3" data-testid="upload-row">
       <div className="min-w-0 flex-1">
         <p className="truncate font-medium">{upload.name}</p>
-        <p className="text-xs text-rce-muted">{FILE_KIND_LABELS[upload.kind]} · {formatBytes(upload.bytes)}</p>
+        <p className="text-xs text-rce-muted">{upload.label ?? FILE_KIND_LABELS[upload.kind]} · {formatBytes(upload.bytes)}</p>
         {upload.error ? (
           <p className="text-sm text-red-700" role="alert">Not uploaded — {upload.error}</p>
         ) : upload.finishing ? (

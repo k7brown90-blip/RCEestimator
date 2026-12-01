@@ -4583,8 +4583,14 @@ model BidFile {
 /// every part, so the worker's sweep can abort an upload untouched for 24 hours. When it is completed the BidFile row exists.
 model ComUpload {
   id             String          @id @default(cuid())
-  projectId      String
-  project        ComProject      @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  /// null for a NECA edition's source PDF (target "NECA"): it belongs to no project (M2, build plan 2026-11-29 section 10).
+  projectId      String?
+  project        ComProject?     @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  /// "PROJECT" (a file for a project, the M1 path) or "NECA" (a NECA edition's source PDF, stored under neca/). One upload system, two targets.
+  target         String          @default("PROJECT")
+  /// For target NECA: the edition code and title typed on "Import edition"; the edition is created when the upload completes.
+  necaCode       String?
+  necaTitle      String?
   category       BidFileCategory
   storageKey     String          @unique
   s3UploadId     String
@@ -4637,4 +4643,176 @@ model ComHistory {
   at         DateTime @default(now())
 
   @@index([entityType, entityId, at])
+}
+
+// ─── COMMERCIAL ESTIMATING MODULE, M2 - NECA labor units (blueprint 4.2-4.4; build plan 2026-11-29 section 10) ───────────
+// The first Decimal columns in this database: hours are exact, never floats. Nothing here points at a table from a later
+// milestone (build plan rule 10): PriceBookAtomic.necaUnitId is M3's. Blank cells stay NULL - "NECA publishes no number" is
+// never zero. `unitBasis` holds what the manual prints (E, C, M, LF, FT, SF, CY - build plan E13); `divisor` is 1, 100 or 1000.
+
+enum NecaEditionStatus {
+  staged
+  active
+  retired
+}
+
+/// One imported edition of the NECA Manual of Labor Units. `staged` (editable, reviewed) -> `active` (read-only, approved by a
+/// holder of commercial_neca_import) -> `retired`. The source PDF is stored under neca/ in the bucket (`storageKey`) and is read
+/// back through the CRM for the Review screen. `reportJson` is the staging report as the parser wrote it; `parsedAt` is set when
+/// the import job has written the rows (an edition with no `parsedAt` is still importing, or its import failed - see its ComJob).
+model NecaEdition {
+  id                  String            @id @default(cuid())
+  code                String            @unique
+  title               String
+  sourceFileSha256    String
+  sourceFileName      String
+  sourceBytes         Int
+  storageKey          String            @unique
+  status              NecaEditionStatus @default(staged)
+  importedAt          DateTime          @default(now())
+  importedBy          String
+  parsedAt            DateTime?
+  approvedAt          DateTime?
+  approvedBy          String?
+  retiredAt           DateTime?
+  retiredBy           String?
+  reportJson          String            @default("{}")
+  pageCount           Int               @default(0)
+  parserRowCount      Int?
+  independentRowCount Int?
+  sections            NecaSection[]
+  headings            NecaHeading[]
+  units               NecaLaborUnit[]
+
+  @@index([status])
+  @@index([sourceFileSha256])
+}
+
+model NecaSection {
+  id                 String          @id @default(cuid())
+  editionId          String
+  edition            NecaEdition     @relation(fields: [editionId], references: [id], onDelete: Cascade)
+  masterFormat       String
+  title              String
+  parentMasterFormat String?
+  division           Int?
+  pageStart          Int
+  pageEnd            Int
+  rowCount           Int             @default(0)
+  sortOrder          Int
+  headings           NecaHeading[]
+  units              NecaLaborUnit[]
+
+  @@index([editionId, sortOrder])
+  @@index([editionId, division])
+}
+
+model NecaHeading {
+  id        String          @id @default(cuid())
+  editionId String
+  edition   NecaEdition     @relation(fields: [editionId], references: [id], onDelete: Cascade)
+  sectionId String
+  section   NecaSection     @relation(fields: [sectionId], references: [id], onDelete: Cascade)
+  parentId  String?
+  parent    NecaHeading?    @relation("NecaHeadingTree", fields: [parentId], references: [id], onDelete: Cascade)
+  children  NecaHeading[]   @relation("NecaHeadingTree")
+  title     String
+  depth     Int
+  sortOrder Int
+  page      Int
+  kind      String
+  notes     String?
+  units     NecaLaborUnit[]
+
+  @@index([editionId, sectionId, sortOrder])
+  // The cascades from section and from parent heading look children up by these.
+  @@index([sectionId])
+  @@index([parentId])
+}
+
+/// One printed labor row. `(editionId, stableKey)` is unique (blueprint 4.2). A key the manual prints more than once is numbered
+/// by the parser (ruling G12): the 2nd, 3rd... carry `repeatOriginalKey` (the key all of them produced) and must be confirmed or
+/// renamed (`repeatConfirmedAt`, `repeatConfirmedBy`) before the edition can be approved. raw* are the hours as printed;
+/// perUnit* are raw / divisor, computed on the SERVER with decimal.js.
+model NecaLaborUnit {
+  id                   String       @id @default(cuid())
+  editionId            String
+  edition              NecaEdition  @relation(fields: [editionId], references: [id], onDelete: Cascade)
+  sectionId            String
+  section              NecaSection  @relation(fields: [sectionId], references: [id], onDelete: Cascade)
+  headingId            String?
+  heading              NecaHeading? @relation(fields: [headingId], references: [id], onDelete: Cascade)
+  stableKey            String
+  rowLabel             String
+  fullDescription      String
+  unitBasis            String?
+  divisor              Int?
+  rawNormal            Decimal?     @db.Decimal(14, 6)
+  rawDifficult         Decimal?     @db.Decimal(14, 6)
+  rawVeryDifficult     Decimal?     @db.Decimal(14, 6)
+  perUnitNormal        Decimal?     @db.Decimal(20, 10)
+  perUnitDifficult     Decimal?     @db.Decimal(20, 10)
+  perUnitVeryDifficult Decimal?     @db.Decimal(20, 10)
+  page                 Int
+  /// The page number PRINTED on that page of the manual (the PDF page minus one on the 2019-2020 edition). Kyle names rows by it. null: the page prints none.
+  printedPage          Int?
+  notes                String?
+  revised              Boolean      @default(false)
+  sortOrder            Int
+  repeatOriginalKey    String?
+  /// The numbered key the parser gave this repeat ("...|REPEAT-2"), kept so "Undo" after a rename can put it back.
+  repeatNumberedKey    String?
+  repeatConfirmedAt    DateTime?
+  repeatConfirmedBy    String?
+  overrides            NecaOverride[]
+
+  @@unique([editionId, stableKey])
+  @@index([editionId, page])
+  @@index([editionId, printedPage])
+  @@index([editionId, sectionId, sortOrder])
+  @@index([headingId])
+  @@index([sectionId])
+}
+
+/// A company labor unit - ONLY where NECA has no row (blueprint 4.4). Printed "Company unit". Values are in the unit basis it names.
+model CompanyLaborUnit {
+  id                   String    @id @default(cuid())
+  description          String
+  unitBasis            String
+  divisor              Int
+  rawNormal            Decimal?  @db.Decimal(14, 6)
+  rawDifficult         Decimal?  @db.Decimal(14, 6)
+  rawVeryDifficult     Decimal?  @db.Decimal(14, 6)
+  perUnitNormal        Decimal?  @db.Decimal(20, 10)
+  perUnitDifficult     Decimal?  @db.Decimal(20, 10)
+  perUnitVeryDifficult Decimal?  @db.Decimal(20, 10)
+  sourceNote           String
+  evidence             String?
+  effectiveFrom        DateTime  @default(now())
+  effectiveTo          DateTime?
+  createdBy            String
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+}
+
+/// A company override of ONE NECA row (blueprint 4.4, power commercial_neca_import). The NECA row itself is never edited. Values
+/// are in the same unit basis as the NECA row they override. Printed "Override".
+model NecaOverride {
+  id                   String        @id @default(cuid())
+  necaUnitId           String
+  unit                 NecaLaborUnit @relation(fields: [necaUnitId], references: [id], onDelete: Restrict)
+  rawNormal            Decimal?      @db.Decimal(14, 6)
+  rawDifficult         Decimal?      @db.Decimal(14, 6)
+  rawVeryDifficult     Decimal?      @db.Decimal(14, 6)
+  perUnitNormal        Decimal?      @db.Decimal(20, 10)
+  perUnitDifficult     Decimal?      @db.Decimal(20, 10)
+  perUnitVeryDifficult Decimal?      @db.Decimal(20, 10)
+  reason               String
+  approvedBy           String
+  effectiveFrom        DateTime      @default(now())
+  effectiveTo          DateTime?
+  createdAt            DateTime      @default(now())
+  updatedAt            DateTime      @updatedAt
+
+  @@index([necaUnitId])
 }

@@ -4,6 +4,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { PageHeader } from "../../components/PageHeader";
 import { WORK_TYPE_LABELS } from "../../../../shared/commercial/constants";
 import { CommercialAccess } from "./CommercialAccess";
+import { CommercialTabs } from "./CommercialTabs";
 import { commercialApi } from "./commercialApi";
 import { COMMERCIAL_PROJECTS_KEY, addressLine } from "./commercialKeys";
 import { ProjectForm } from "./ProjectForm";
@@ -59,6 +60,8 @@ function ProjectsList() {
           </button>
         }
       />
+
+      <CommercialTabs />
 
       {creating && (
         <ProjectForm

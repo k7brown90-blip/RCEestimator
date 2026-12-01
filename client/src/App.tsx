@@ -26,6 +26,8 @@ import { PurchasingPage } from "./pages/PurchasingPage";
 import { MessagesPage } from "./pages/MessagesPage";
 import { ProjectsPage } from "./pages/commercial/ProjectsPage";
 import { ProjectPage } from "./pages/commercial/ProjectPage";
+import { NecaPage } from "./pages/commercial/NecaPage";
+import { NecaEditionPage } from "./pages/commercial/NecaEditionPage";
 
 /** PUNCHLIST C6: the shell's catch-all — an unknown path inside the app said nothing before this. */
 function NotFoundPage() {
@@ -125,6 +127,9 @@ function App() {
                 <Route path="/commercial" element={<ProjectsPage />} />
                 <Route path="/commercial/projects" element={<Navigate to="/commercial" replace />} />
                 <Route path="/commercial/projects/:projectId" element={<ProjectPage />} />
+                {/* Commercial estimating M2: the NECA labor-unit editions, and one edition (report, Review, History). */}
+                <Route path="/commercial/neca" element={<NecaPage />} />
+                <Route path="/commercial/neca/editions/:editionId" element={<NecaEditionPage />} />
                 {/* PUNCHLIST C6: an unknown path inside the shell used to render an empty card —
                     nothing said the URL was wrong or offered a way back. */}
                 <Route path="*" element={<NotFoundPage />} />

@@ -3,6 +3,7 @@
  * The commercial worker (build plan M1, E11): a second Railway service built from this repo, started with `npm run worker`.
  * It runs pg-boss jobs against the same Postgres:
  *   - commercial.file.check - open an uploaded PDF and count its pages (jobs.ts runFileCheck)
+ *   - commercial.neca.import - read a NECA edition's PDF into staged labor units (necaImport.ts)
  *   - commercial.storage.backup - the nightly copy to the backup location (backup.ts), on a schedule; one at a time, never retried
  *   - commercial.sweep - every few minutes, fails checks stuck running/queued and aborts uploads untouched for 24 hours (sweep.ts)
  *
@@ -12,7 +13,8 @@
 import type http from "node:http";
 import { runBackup } from "../backup";
 import { markFailed, runFileCheck } from "../jobs";
-import { BACKUP_EXPIRE_SECONDS, createBoss, ensureQueues, QUEUE_BACKUP, QUEUE_FILE_CHECK, QUEUE_SWEEP } from "../queue";
+import { runNecaImport } from "../necaImport";
+import { BACKUP_EXPIRE_SECONDS, createBoss, ensureQueues, QUEUE_BACKUP, QUEUE_FILE_CHECK, QUEUE_NECA_IMPORT, QUEUE_SWEEP } from "../queue";
 import { sweepStaleWork } from "../sweep";
 import { getBackupStorage, getStorage, STORAGE_NOT_SET_UP_MESSAGE } from "../storage";
 import { logSystemEvent } from "../../services/systemEvents";
@@ -50,6 +52,19 @@ export async function startWorker(): Promise<{ stop: () => Promise<void> }> {
     }
   });
 
+  await boss.work(QUEUE_NECA_IMPORT, async (delivered: Delivered) => {
+    for (const job of jobsOf(delivered)) {
+      const jobId = typeof job.data?.jobId === "string" ? job.data.jobId : null;
+      if (!jobId) continue;
+      const storage = getStorage();
+      if (!storage) {
+        await markFailed(jobId, STORAGE_NOT_SET_UP_MESSAGE);
+        continue;
+      }
+      await runNecaImport(jobId, storage);
+    }
+  });
+
   await boss.work(QUEUE_BACKUP, async () => {
     await runBackup(getStorage(), getBackupStorage());
   });
@@ -59,8 +74,8 @@ export async function startWorker(): Promise<{ stop: () => Promise<void> }> {
   await boss.work(QUEUE_SWEEP, async () => {
     try {
       const summary = await sweepStaleWork(getStorage());
-      if (summary.runningFailed + summary.queuedFailed + summary.uploadsAborted > 0) {
-        logSystemEvent("warn", "commercial", `Sweep: ${summary.runningFailed} stuck checks and ${summary.queuedFailed} unstarted checks failed, ${summary.uploadsAborted} abandoned uploads aborted.`);
+      if (summary.runningFailed + summary.queuedFailed + summary.uploadsAborted + (summary.orphansRemoved ?? 0) > 0) {
+        logSystemEvent("warn", "commercial", `Sweep: ${summary.runningFailed} stuck checks and ${summary.queuedFailed} unstarted checks failed, ${summary.uploadsAborted} abandoned uploads aborted, ${summary.orphansRemoved ?? 0} orphaned NECA PDFs removed.`);
       }
     } catch (err) {
       logSystemEvent("error", "commercial", "The sweep for stuck jobs failed.", { error: err });
