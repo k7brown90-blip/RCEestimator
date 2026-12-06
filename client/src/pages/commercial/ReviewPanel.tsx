@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -82,6 +82,14 @@ export function ReviewPanel({ edition, target, onClose }: { edition: NecaEdition
   const selected = useMemo(() => units?.units.find((u) => u.id === wantedId) ?? selectedUnit, [units, wantedId, selectedUnit]);
   const pick = (u: NecaUnitView) => { setSelectedUnit(u); setPdfPage(u.page); };
 
+  // The selected row is scrolled into view in the row list (a jump to a repeat lands on a row the list may not be showing).
+  const rowList = useRef<HTMLUListElement>(null);
+  const selectedId = selected?.id ?? null;
+  useEffect(() => {
+    const row = rowList.current?.querySelector<HTMLElement>('[aria-pressed="true"]');
+    row?.scrollIntoView?.({ block: "nearest" });
+  }, [selectedId, units]);
+
   const goToPage = (e: FormEvent) => {
     e.preventDefault();
     const text = pageText.trim();
@@ -102,15 +110,19 @@ export function ReviewPanel({ edition, target, onClose }: { edition: NecaEdition
     setPdfPage(pdf);
   };
 
-  const jumpToNextRepeat = async () => {
+  /** Steps FORWARD from the row on screen (`from`) to the next unconfirmed repeat in reading order, and back to the first after the last. */
+  const jumpToNextRepeat = async (from: NecaUnitView | null) => {
     setNextNote(null);
     const next = await necaApi.units(edition.id, { flag: "unconfirmed" });
-    const u = next.units[0];
+    const after = from ? next.units.find((r) => r.sortOrder > from.sortOrder) : undefined;
+    const u = after ?? next.units[0];
     if (!u) {
       setNextNote("No repeated row is waiting for you.");
       void queryClient.invalidateQueries({ queryKey: NECA_KEY });
       return;
     }
+    if (from && u.id === from.id) setNextNote("This is the only unconfirmed repeat left.");
+    else if (from && !after) setNextNote("That was the last one in the book; back to the first unconfirmed repeat.");
     setScope({ page: u.page });
     setOffset(0);
     setSelectedUnit(u);
@@ -129,7 +141,7 @@ export function ReviewPanel({ edition, target, onClose }: { edition: NecaEdition
             </label>
             <button className="btn btn-secondary" type="submit">Go to page</button>
           </form>
-          <ActionButton variant="primary" reason={nextReason} onClick={() => void jumpToNextRepeat()}>
+          <ActionButton variant="primary" reason={nextReason} onClick={() => void jumpToNextRepeat(selected)}>
             Next unconfirmed repeat{edition.unconfirmedRepeats > 0 && edition.status === "staged" ? ` (${edition.unconfirmedRepeats} left)` : ""}
           </ActionButton>
           <button className="btn btn-secondary" type="button" onClick={onClose}>Close review</button>
@@ -155,7 +167,7 @@ export function ReviewPanel({ edition, target, onClose }: { edition: NecaEdition
             {Object.keys(scope).length === 0 && <p className="text-sm text-rce-muted">Pick a section or heading, or type a printed page and click "Go to page".</p>}
             {unitsLoading && <p className="text-sm text-rce-muted">Loading…</p>}
             {unitsError ? <p className="text-sm text-red-600" role="alert">{(unitsError as Error).message}</p> : null}
-            <ul className="mt-1 max-h-80 divide-y divide-rce-border overflow-y-auto rounded-md border border-rce-border text-sm" data-testid="review-rows">
+            <ul ref={rowList} className="mt-1 max-h-80 divide-y divide-rce-border overflow-y-auto rounded-md border border-rce-border text-sm" data-testid="review-rows">
               {units?.units.map((u) => (
                 <li key={u.id}>
                   <button
@@ -187,7 +199,7 @@ export function ReviewPanel({ edition, target, onClose }: { edition: NecaEdition
               edition={edition}
               unit={selected}
               powerReason={power.allowed ? null : power.reason}
-              onRepeatDone={() => void jumpToNextRepeat()}
+              onRepeatDone={() => void jumpToNextRepeat(selected)}
               onChanged={() => { void queryClient.invalidateQueries({ queryKey: NECA_KEY }); }}
             />
           )}
@@ -266,9 +278,16 @@ function CorrectRow({ edition, unit, powerReason, onRepeatDone, onChanged }: {
   const [label, setLabel] = useState(unit.rowLabel);
   const [basis, setBasis] = useState<NecaUnitBasis | "">((unit.unitBasis as NecaUnitBasis | null) ?? "");
   const [hours, setHours] = useState<HoursDraft>({ rawNormal: unit.rawNormal ?? "", rawDifficult: unit.rawDifficult ?? "", rawVeryDifficult: unit.rawVeryDifficult ?? "" });
+  // A new label on an unconfirmed repeat IS telling it apart, so Save also confirms it and Review moves on to the next repeat (Kyle,
+  // 2026-12-06: Save, then Confirm, then re-finding the page for every row was too many steps). "Undo confirm" still reverses the confirm.
   const save = useMutation({
-    mutationFn: () => necaApi.correctUnit(unit.id, { rowLabel: label.trim(), unitBasis: basis === "" ? null : basis, ...hoursToSend(hours) }),
-    onSuccess: onChanged,
+    mutationFn: async () => {
+      await necaApi.correctUnit(unit.id, { rowLabel: label.trim(), unitBasis: basis === "" ? null : basis, ...hoursToSend(hours) });
+      const settles = unit.repeatConfirmed === false && label.trim() !== unit.rowLabel;
+      if (settles) await necaApi.confirmRepeat(unit.id);
+      return settles;
+    },
+    onSuccess: (settles) => { onChanged(); if (settles) onRepeatDone(); },
   });
   const locked = edition.status === "staged" ? null : edition.status === "retired" ? NECA_RETIRED_READ_ONLY_TEXT : NECA_READ_ONLY_TEXT;
   const submit = (e: FormEvent) => { e.preventDefault(); if (!locked) save.mutate(); };
@@ -302,7 +321,7 @@ function CorrectRow({ edition, unit, powerReason, onRepeatDone, onChanged }: {
         <div className="space-y-2 rounded-md border border-amber-300 bg-amber-50 p-3" data-testid="review-repeat">
           <h3 className="font-semibold">This row repeats</h3>
           <p className="text-xs">
-            The manual prints this row more than once, so this later copy was given its own number. Look at the printed page, then confirm it is as printed, or rename it so it can be told apart.
+            The manual prints this row more than once, so this later copy was given its own number. Look at the printed page. If it needs a different label, change the Label above and click Save: that confirms it too and moves on to the next repeat. If it is right as printed, click Confirm.
           </p>
           <RepeatControls
             unitId={unit.id}

@@ -1,15 +1,14 @@
 import { useState } from "react";
-import { NECA_COUNT_TOLERANCE, NECA_READ_ONLY_TEXT, NECA_RETIRED_READ_ONLY_TEXT } from "../../../../shared/commercial/neca";
+import { NECA_COUNT_TOLERANCE } from "../../../../shared/commercial/neca";
 import { necaApi, type NecaEditionView, type NecaReport, type UnitRef } from "./necaApi";
 import { differenceText } from "./necaKeys";
 import { pageLabel, printedOf } from "./necaPages";
-import { RepeatControls } from "./RepeatControls";
 
 /**
  * The staging report: what the import found, and what still needs a person before the edition can be approved. Every page is named by its
  * PRINTED number (the one on the page of the manual) and is a button that opens Review on it. Lists are read from the rows themselves, so a
  * correction made in Review takes a row off them; each list says how many there are and pages on with "Show more".
- * A repeated key (ruling G12) can be confirmed or renamed here or in Review - the same control (RepeatControls) in both places.
+ * Repeated rows (ruling G12) are NOT listed here (Kyle, 2026-12-06: one process, in Review beside the PDF): "Next unconfirmed repeat" walks them.
  */
 export function StagingReport({ edition, report, onOpenPage }: {
   edition: NecaEditionView;
@@ -41,8 +40,6 @@ export function StagingReport({ edition, report, onOpenPage }: {
           </p>
         )}
       </div>
-
-      <RepeatedKeys edition={edition} report={report} onOpenPage={onOpenPage} />
 
       <RowList key={`blank-${report.rowsWithBlankColumn.count}`} editionId={edition.id} flag="blank" title="Rows with a blank column" empty="No row has a blank column." list={report.rowsWithBlankColumn} onOpenPage={onOpenPage} />
       <RowList key={`desc-${report.nonAscendingRows.count}`} editionId={edition.id} flag="descending" title="Rows whose three columns do not rise" empty="Every row rises: Normal, then Difficult, then Very difficult." list={report.nonAscendingRows} onOpenPage={onOpenPage} />
@@ -153,45 +150,3 @@ function RowList({ editionId, flag, title, empty, list, onOpenPage }: {
   );
 }
 
-function RepeatedKeys({ edition, report, onOpenPage }: { edition: NecaEditionView; report: NecaReport; onOpenPage: (page: number, unitId?: string) => void }) {
-  const readOnly = edition.status === "staged" ? null : edition.status === "retired" ? NECA_RETIRED_READ_ONLY_TEXT : NECA_READ_ONLY_TEXT;
-  return (
-    <div>
-      <h3 className="font-semibold">
-        Repeated rows ({report.repeatedKeys.length}) <span className="font-normal text-rce-muted">— {edition.unconfirmedRepeats} unconfirmed</span>
-      </h3>
-      <p className="text-xs text-rce-muted">
-        The manual prints these more than once (a possible missed sub-heading), so each repeat after the first was given its own number. Look at each beside the printed page in Review, then confirm it is as printed, or rename it. Approve stays unavailable until every one is done.
-      </p>
-      {readOnly && report.repeatedKeys.length > 0 && <p className="text-xs text-amber-800" data-testid="repeat-readonly">{readOnly}</p>}
-      {report.repeatedKeys.length === 0 && <p className="text-sm text-rce-muted">No row repeats.</p>}
-      <ul className="mt-1 space-y-3">
-        {report.repeatedKeys.map((group) => (
-          <li key={group.originalKey} className="rounded-md border border-rce-border p-2 text-sm" data-testid="repeated-key">
-            <p className="break-words font-medium">{group.rows[0]?.description}</p>
-            <ul className="mt-1 divide-y divide-rce-border">
-              {group.rows.map((row) => (
-                <li key={row.unitId} className="flex flex-wrap items-center justify-between gap-2 py-1">
-                  <span className="min-w-0 flex-1 text-xs">
-                    <PageLink pdfPage={row.page} printed={row.printedPage} unitId={row.unitId} onOpenPage={onOpenPage} />
-                    {row.confirmed === null ? "the first one (nothing to confirm)" : "a repeat of the row above"}
-                  </span>
-                  {row.confirmed !== null && (
-                    <RepeatControls
-                      unitId={row.unitId}
-                      confirmed={row.confirmed}
-                      confirmedBy={row.confirmedBy}
-                      stableKey={row.stableKey}
-                      readOnly={readOnly}
-                      label={`the repeated row on ${pageLabel(row.printedPage, row.page).toLowerCase()}`}
-                    />
-                  )}
-                </li>
-              ))}
-            </ul>
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
-}

@@ -38,7 +38,7 @@ const edition = (over: Partial<NecaEditionView> = {}): NecaEditionView => ({
 const unit = (over: Partial<NecaUnitView> = {}): NecaUnitView => ({
   id: "u1", editionId: "e1", sectionId: "s1", headingId: "h1", stableKey: "26 05 33|sprocket tube|3/4-inch", rowLabel: "3/4-inch",
   fullDescription: "26 05 33 › Sprocket Tube › 3/4-inch", unitBasis: "C", divisor: 100, rawNormal: "1.25", rawDifficult: "1.50", rawVeryDifficult: "1.75",
-  perUnitNormal: "0.0125", perUnitDifficult: "0.015", perUnitVeryDifficult: "0.0175", page: 12, printedPage: 11, sectionCode: "26 05 33", sectionTitle: "Sprocket Raceways", division: 26, notes: null, revised: false,
+  perUnitNormal: "0.0125", perUnitDifficult: "0.015", perUnitVeryDifficult: "0.0175", page: 12, printedPage: 11, sortOrder: 1, sectionCode: "26 05 33", sectionTitle: "Sprocket Raceways", division: 26, notes: null, revised: false,
   repeatOriginalKey: null, repeatConfirmed: null, repeatConfirmedBy: null, overrides: [], ...over,
 });
 
@@ -121,7 +121,7 @@ describe("Editions", () => {
 
   it("greys 'Approve edition' with every unmet condition printed beside it", async () => {
     mockSession();
-    const blockers = ["2 repeated keys are still unconfirmed. Confirm or rename each one in the staging report.", "The parser's row count (100) and the independent count (120) differ by 16.667%; they must agree within 1%."];
+    const blockers = ["2 repeated keys are still unconfirmed. Open Review and click \"Next unconfirmed repeat\" to confirm or relabel each one.", "The parser's row count (100) and the independent count (120) differ by 16.667%; they must agree within 1%."];
     quietNecaPage([edition({ approveBlockers: blockers, unconfirmedRepeats: 2 })]);
     renderWithProviders(<NecaPage />, { route: "/commercial/neca" });
     const approve = await screen.findByRole("button", { name: "Approve edition SYN_1" });
@@ -302,7 +302,7 @@ describe("the staging report", () => {
     expect(screen.getByText("The printed page — Printed page 102")).toBeInTheDocument();
   });
 
-  it("each repeated key has Confirm and Rename; Confirm calls the server, Rename sends the typed key", async () => {
+  it("the staging report has no repeated-rows card (Kyle, 2026-12-06): repeats are settled in Review, which Approve's reason points to", async () => {
     mockSession();
     const repeated = {
       originalKey: "26 05 33|sprocket tube|1-inch",
@@ -312,35 +312,14 @@ describe("the staging report", () => {
         { unitId: "b", page: 13, printedPage: 12, stableKey: "26 05 33|sprocket tube|1-inch|REPEAT-2", description: "26 05 33 › Sprocket Tube › 1-inch", confirmed: false, confirmedBy: null },
       ],
     };
-    mockEditionPage(edition({ unconfirmedRepeats: 1, approveBlockers: ["1 repeated key is still unconfirmed. Confirm or rename each one in the staging report."] }), report({ repeatedKeys: [repeated] }));
-    const confirm = vi.spyOn(necaApi, "confirmRepeat").mockResolvedValue(unit());
-    const rename = vi.spyOn(necaApi, "renameRepeat").mockResolvedValue(unit());
+    const blocker = "1 repeated key is still unconfirmed. Open Review and click \"Next unconfirmed repeat\" to confirm or relabel each one.";
+    mockEditionPage(edition({ unconfirmedRepeats: 1, approveBlockers: [blocker] }), report({ repeatedKeys: [repeated] }));
     showEdition();
-    // The group shows the printed description, never the machine key.
-    expect(await screen.findByText("26 05 33 › Sprocket Tube › 1-inch")).toBeInTheDocument();
-    expect(screen.queryByText(/REPEAT-2/)).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Confirm the repeated row on printed page 12" }));
-    await waitFor(() => expect(confirm).toHaveBeenCalledWith("b"));
-    fireEvent.click(screen.getByRole("button", { name: "Rename the repeated row on printed page 12" }));
-    const form = await screen.findByRole("form", { name: "Rename repeated key" });
-    expect(within(form).getByText(/the name the row is stored under, so it does not clash with the row above it/)).toBeInTheDocument();
-    fireEvent.change(within(form).getByLabelText("New name"), { target: { value: "26 05 33|sprocket tube|1-inch|second table" } });
-    fireEvent.click(within(form).getByRole("button", { name: "Save new name" }));
-    await waitFor(() => expect(rename).toHaveBeenCalledWith("b", "26 05 33|sprocket tube|1-inch|second table"));
-  });
-
-  it("an active edition: Confirm and Rename are greyed with the read-only sentence", async () => {
-    mockSession();
-    const repeated = {
-      originalKey: "k", label: "possible missed sub-heading",
-      rows: [{ unitId: "b", page: 13, printedPage: 12, stableKey: "k|REPEAT-2", description: "d", confirmed: false, confirmedBy: null }],
-    };
-    mockEditionPage(edition({ status: "active", approvedBy: "Kyle" }), report({ repeatedKeys: [repeated] }));
-    showEdition();
-    expect(await screen.findByRole("button", { name: "Confirm the repeated row on printed page 12" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Rename the repeated row on printed page 12" })).toBeDisabled();
-    expect(screen.getByTestId("repeat-readonly")).toHaveTextContent(NECA_READ_ONLY_TEXT);
-    expect(screen.getByText(/This edition is Active and read-only/)).toBeInTheDocument();
+    expect(await screen.findByRole("region", { name: "Staging report" })).toBeInTheDocument();
+    expect(screen.queryByText(/^Repeated rows/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Confirm the repeated row/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Rename the repeated row/ })).not.toBeInTheDocument();
+    expect(screen.getAllByText(blocker).length).toBeGreaterThan(0);
   });
 
   it("an edition still importing says so, greys 'Review', and shows no report", async () => {
@@ -593,7 +572,7 @@ describe("History wording", () => {
 });
 
 const repeatUnit = (over: Partial<NecaUnitView> = {}): NecaUnitView =>
-  unit({ id: "r1", rowLabel: "1-inch", fullDescription: "26 05 33 › Sprocket Tube › 1-inch", page: 13, printedPage: 12, repeatOriginalKey: "k", repeatConfirmed: false, stableKey: "k|REPEAT-2", ...over });
+  unit({ id: "r1", rowLabel: "1-inch", fullDescription: "26 05 33 › Sprocket Tube › 1-inch", page: 13, printedPage: 12, sortOrder: 10, repeatOriginalKey: "k", repeatConfirmed: false, stableKey: "k|REPEAT-2", ...over });
 
 async function openReview(e: NecaEditionView = edition(), unitsResult: NecaUnitView[] = [unit()]) {
   mockSession();
@@ -609,7 +588,7 @@ describe("Review: repeated rows, overrides, pages and the viewer", () => {
     mockSession();
     mockEditionPage(edition({ unconfirmedRepeats: 2, approveBlockers: ["2 repeated keys are still unconfirmed."] }), report());
     const first = repeatUnit();
-    const second = repeatUnit({ id: "r2", page: 61, printedPage: 60 });
+    const second = repeatUnit({ id: "r2", page: 61, printedPage: 60, sortOrder: 20 });
     const rows = vi.spyOn(necaApi, "units").mockImplementation(async (_id, params) => {
       if (params.flag === "unconfirmed") return rows.mock.calls.filter((c) => c[1].flag === "unconfirmed").length <= 1 ? { total: 2, units: [first, second] } : rows.mock.calls.filter((c) => c[1].flag === "unconfirmed").length === 2 ? { total: 1, units: [second] } : { total: 0, units: [] };
       return { total: 1, units: [params.page === 13 ? first : second] };
@@ -625,6 +604,51 @@ describe("Review: repeated rows, overrides, pages and the viewer", () => {
     await waitFor(() => expect(confirm).toHaveBeenCalledWith("r1"));
     await waitFor(() => expect(screen.getByTestId("pdf-frame").getAttribute("src")).toMatch(/#page=61/));
     expect(screen.getByText("The printed page — Printed page 60")).toBeInTheDocument();
+  });
+
+  it("'Next unconfirmed repeat' steps forward from the row on screen without confirming anything, and wraps back to the first after the last", async () => {
+    mockSession();
+    mockEditionPage(edition({ unconfirmedRepeats: 2, approveBlockers: ["2 repeated keys are still unconfirmed."] }), report());
+    const first = repeatUnit();
+    const second = repeatUnit({ id: "r2", page: 61, printedPage: 60, sortOrder: 20 });
+    vi.spyOn(necaApi, "units").mockImplementation(async (_id, params) => {
+      if (params.flag === "unconfirmed") return { total: 2, units: [first, second] };
+      return { total: 1, units: [params.page === 13 ? first : second] };
+    });
+    showEdition("/commercial/neca/editions/e1?review=1");
+    const next = await screen.findByRole("button", { name: /Next unconfirmed repeat \(2 left\)/ });
+    fireEvent.click(next);
+    await waitFor(() => expect(screen.getByTestId("pdf-frame").getAttribute("src")).toMatch(/#page=13/));
+    await screen.findByTestId("review-repeat");
+    fireEvent.click(next);
+    await waitFor(() => expect(screen.getByTestId("pdf-frame").getAttribute("src")).toMatch(/#page=61/));
+    expect(screen.getByText("The printed page — Printed page 60")).toBeInTheDocument();
+    fireEvent.click(next);
+    await waitFor(() => expect(screen.getByTestId("pdf-frame").getAttribute("src")).toMatch(/#page=13/));
+    expect(screen.getByText("That was the last one in the book; back to the first unconfirmed repeat.")).toBeInTheDocument();
+  });
+
+  it("saving a new label on an unconfirmed repeat confirms it and moves on to the next repeat on the same page; saving the hours alone does not", async () => {
+    mockSession();
+    mockEditionPage(edition({ unconfirmedRepeats: 2, approveBlockers: ["2 repeated keys are still unconfirmed."] }), report());
+    const first = repeatUnit();
+    const second = repeatUnit({ id: "r2", rowLabel: "2-inch", sortOrder: 11 });
+    const rows = vi.spyOn(necaApi, "units").mockImplementation(async (_id, params) => (params.flag === "unconfirmed" ? { total: 1, units: [second] } : { total: 2, units: [first, second] }));
+    const correct = vi.spyOn(necaApi, "correctUnit").mockResolvedValue(first);
+    const confirm = vi.spyOn(necaApi, "confirmRepeat").mockResolvedValue(first);
+    showEdition("/commercial/neca/editions/e1?review=1");
+    fireEvent.click(await within(await screen.findByTestId("section-tree")).findByRole("button", { name: /26 05 33/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /^1-inch/ }));
+    let form = await screen.findByRole("form", { name: "Correct this row" });
+    fireEvent.click(within(form).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(correct).toHaveBeenCalledTimes(1));
+    expect(confirm).not.toHaveBeenCalled();
+    form = screen.getByRole("form", { name: "Correct this row" });
+    fireEvent.change(within(form).getByLabelText("Label"), { target: { value: "1-inch, heavy" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(confirm).toHaveBeenCalledWith("r1"));
+    await waitFor(() => expect(rows.mock.calls.some((c) => c[1].flag === "unconfirmed")).toBe(true));
+    await waitFor(() => expect(screen.getByRole("button", { name: /^2-inch/ })).toHaveAttribute("aria-pressed", "true"));
   });
 
   it("says why the jump is unavailable (nothing waiting, or the edition is approved) and says so when the list is empty", async () => {
@@ -644,20 +668,6 @@ describe("Review: repeated rows, overrides, pages and the viewer", () => {
     expect(await screen.findByText("Confirmed by Kyle")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /^Undo confirm of the repeated row on printed page 12/ }));
     await waitFor(() => expect(undo).toHaveBeenCalledWith("r1"));
-  });
-
-  it("while one Confirm is waiting for the server, the other repeats' Confirm buttons stay usable", async () => {
-    mockSession();
-    const two = { originalKey: "k", label: "x", rows: [
-      { unitId: "a", page: 12, printedPage: 11, stableKey: "k", description: "d", confirmed: null, confirmedBy: null },
-      { unitId: "b", page: 13, printedPage: 12, stableKey: "k|REPEAT-2", description: "d", confirmed: false, confirmedBy: null },
-      { unitId: "c", page: 14, printedPage: 13, stableKey: "k|REPEAT-3", description: "d", confirmed: false, confirmedBy: null },
-    ] };
-    mockEditionPage(edition({ unconfirmedRepeats: 2 }), report({ repeatedKeys: [two] }));
-    vi.spyOn(necaApi, "confirmRepeat").mockImplementation(() => new Promise(() => undefined));
-    showEdition();
-    fireEvent.click(await screen.findByRole("button", { name: "Confirm the repeated row on printed page 12" }));
-    expect(await screen.findByRole("button", { name: "Confirm the repeated row on printed page 13" })).toBeEnabled();
   });
 
   it("'Add override' is also in Review, on an active edition's selected row", async () => {

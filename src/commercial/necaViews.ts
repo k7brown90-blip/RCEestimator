@@ -71,6 +71,8 @@ export interface NecaUnitView {
   page: number;
   /** The page number printed on that page of the manual (the one Kyle names rows by); null when the page prints none. */
   printedPage: number | null;
+  /** The row's place in the manual's reading order ("Next unconfirmed repeat" steps forward from the row on screen by it). */
+  sortOrder: number;
   /** The section this row is in, for the search results. null where the caller did not look it up. */
   sectionCode: string | null;
   sectionTitle: string | null;
@@ -108,6 +110,7 @@ export function unitView(
     perUnitVeryDifficult: dec(u.perUnitVeryDifficult),
     page: u.page,
     printedPage: u.printedPage,
+    sortOrder: u.sortOrder,
     sectionCode: section?.masterFormat ?? null,
     sectionTitle: section?.title ?? null,
     division: section?.division ?? null,

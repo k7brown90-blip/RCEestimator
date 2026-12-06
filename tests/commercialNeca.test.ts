@@ -268,7 +268,7 @@ describe("who may do what", () => {
 describe("approving, and the edition being read-only afterwards", () => {
   it("greys approve, with the reason, while a repeated key is unconfirmed; the server refuses with the same sentence", async () => {
     const edition = await imported();
-    expect(edition.approveBlockers).toEqual(["1 repeated key is still unconfirmed. Confirm or rename each one in the staging report."]);
+    expect(edition.approveBlockers).toEqual(["1 repeated key is still unconfirmed. Open Review and click \"Next unconfirmed repeat\" to confirm or relabel each one."]);
     const refused = await post(`/editions/${edition.id}/approve`);
     expect(refused.status).toBe(409);
     expect(refused.body.error).toBe(edition.approveBlockers.join(" "));

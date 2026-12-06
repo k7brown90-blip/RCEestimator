@@ -92,7 +92,7 @@ export function necaApproveBlockers(input: ApproveInput): string[] {
   const reasons: string[] = [];
   if (input.unconfirmedRepeats > 0) {
     reasons.push(
-      `${input.unconfirmedRepeats} repeated ${input.unconfirmedRepeats === 1 ? "key is" : "keys are"} still unconfirmed. Confirm or rename each one in the staging report.`,
+      `${input.unconfirmedRepeats} repeated ${input.unconfirmedRepeats === 1 ? "key is" : "keys are"} still unconfirmed. Open Review and click "Next unconfirmed repeat" to confirm or relabel each one.`,
     );
   }
   if (input.duplicateFinalKeys > 0) {

@@ -78,6 +78,8 @@ export interface NecaUnitView {
   page: number;
   /** The page number printed on that page of the manual - the one Kyle names rows by. null: the page prints none. */
   printedPage: number | null;
+  /** The row's place in the manual's reading order. */
+  sortOrder: number;
   sectionCode: string | null;
   sectionTitle: string | null;
   division: number | null;
