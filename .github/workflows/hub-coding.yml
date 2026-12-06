@@ -86,6 +86,10 @@ jobs:
           git checkout -b "hub/coding-$RUN_ID"
           mkdir -p .hub-context
           echo ".hub-context/" >> .git/info/exclude
+          # The author Claude's commits carry. The checkout sets none and Claude may not run git config, so without this every
+          # git commit stopped with "Author identity unknown" and no run ever opened a pull request (found 2026-12-05).
+          git config user.name "RCE Claude Code"
+          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
           # The checkout's git config, as it is BEFORE Claude runs. The push step puts it back: Claude's step must not be able to plant a
           # credential helper, a hook or an fsmonitor command that the fixed steps below would then run with their secrets.
           cp .git/config "$RUNNER_TEMP/git-config.pre"
