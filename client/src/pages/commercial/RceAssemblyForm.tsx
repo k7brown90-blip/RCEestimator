@@ -1,9 +1,11 @@
 import { useState } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import type { ReactNode } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { effectivePerUnit, HOURS_COLUMNS, HOURS_COLUMN_WORDS, lineHours, quantityUnitWords, sumHours, type HoursTriple } from "../../../../shared/commercial/assemblyHours";
 import { ActionButton } from "./ActionButton";
 import { necaApi, type AssemblyInput, type AssemblyView, type NecaUnitView } from "./necaApi";
-import { ASSEMBLIES_KEY, NECA_KEY } from "./necaKeys";
+import { NecaBrowser, useNecaBrowser } from "./NecaBrowser";
+import { ASSEMBLIES_KEY, NECA_EDITIONS_KEY, NECA_KEY } from "./necaKeys";
 import { NecaSearchBox } from "./NecaSearchBox";
 import { NecaUnitSummary } from "./NecaUnitSummary";
 import { ASSEMBLY_MISSING_TEXT, incompleteSentences, PICK_PLACEMENT_TEXT } from "./assemblyText";
@@ -14,6 +16,26 @@ interface FormLine {
   quantity: string;
   /** Carried from the saved assembly: the row is not in the active edition any more, so it has to come off before saving. */
   missing: boolean;
+}
+
+/** "Browse by section": the same NECA browser as Review (sections and headings, the rows, the PDF page beside them), on the newest active edition. */
+function AttachBrowse({ editionId, editionCode, rowNote, renderSelected }: {
+  editionId: string;
+  editionCode: string;
+  rowNote: (u: NecaUnitView) => string | null;
+  renderSelected: (u: NecaUnitView) => ReactNode;
+}) {
+  const browser = useNecaBrowser(editionId);
+  return (
+    <div className="space-y-3" data-testid="attach-browse">
+      <NecaBrowser
+        browser={browser}
+        heading={<h4 className="text-sm font-semibold">Browse {editionCode} by section — click a row to attach it</h4>}
+        rowNote={rowNote}
+        renderSelected={renderSelected}
+      />
+    </div>
+  );
 }
 
 const placementKey = (u: { sectionId: string; headingId: string | null }) => `${u.sectionId}|${u.headingId ?? ""}`;
@@ -45,7 +67,12 @@ export function RceAssemblyForm({ assembly, onSaved, onCancel }: { assembly: Ass
   const [lines, setLines] = useState<FormLine[]>(() => (assembly?.lines ?? []).map((l) => ({ unit: l.necaUnit, quantity: l.quantity, missing: l.missing })));
   const [listedUnderKey, setListedUnderKey] = useState<string>(assembly ? placementKey(assembly.placement) : "");
   const [attaching, setAttaching] = useState(false);
+  /** How "Attach a NECA unit" finds rows: the section browser with the PDF beside it (Kyle's way, 2026-12-07), or the word search. */
+  const [finder, setFinder] = useState<"browse" | "words">("browse");
   const [problem, setProblem] = useState<string | null>(null);
+  // An assembly's rows come from the NEWEST active edition only (its hours are read from that edition) - the browser opens on it.
+  const { data: editions = [], isLoading: editionsLoading } = useQuery({ queryKey: NECA_EDITIONS_KEY, queryFn: necaApi.editions });
+  const newest = editions.filter((e) => e.status === "active").sort((a, b) => (b.approvedAt ?? "").localeCompare(a.approvedAt ?? ""))[0] ?? null;
 
   const save = useMutation({
     mutationFn: (input: AssemblyInput) => (assembly ? necaApi.updateAssembly(assembly.id, input) : necaApi.createAssembly(input)),
@@ -86,10 +113,11 @@ export function RceAssemblyForm({ assembly, onSaved, onCancel }: { assembly: Ass
       : [],
   };
 
-  const attached = (u: NecaUnitView) => lines.some((l) => l.unit.id === u.id || l.unit.stableKey === u.stableKey);
-  const attach = (u: NecaUnitView) => setLines((all) => [...all, { unit: u, quantity: "1", missing: false }]);
-  const setQuantity = (index: number, quantity: string) => setLines((all) => all.map((l, i) => (i === index ? { ...l, quantity } : l)));
-  const remove = (index: number) => setLines((all) => all.filter((_, i) => i !== index));
+  const attachedIndex = (u: NecaUnitView) => lines.findIndex((l) => l.unit.id === u.id || l.unit.stableKey === u.stableKey);
+  // Any change to the lines clears an earlier save message ("Attach at least one NECA unit." must not stay up once one is attached).
+  const attach = (u: NecaUnitView) => { setProblem(null); setLines((all) => [...all, { unit: u, quantity: "1", missing: false }]); };
+  const setQuantity = (index: number, quantity: string) => { setProblem(null); setLines((all) => all.map((l, i) => (i === index ? { ...l, quantity } : l))); };
+  const remove = (index: number) => { setProblem(null); setLines((all) => all.filter((_, i) => i !== index)); };
 
   const submit = () => {
     if (!name.trim()) { setProblem("Give the RCE Labor Assembly a name."); return; }
@@ -107,6 +135,39 @@ export function RceAssemblyForm({ assembly, onSaved, onCancel }: { assembly: Ass
       sectionId: chosen.unit.sectionId,
       headingId: chosen.unit.headingId,
     });
+  };
+
+  /**
+   * "Attach to this assembly" for one NECA row, the same under both ways of finding it. Once attached, the row's quantity is set right
+   * there, where the person clicked - the list at the top of the form is often scrolled out of sight. Same line, same value as that list.
+   */
+  const attachControls = (u: NecaUnitView) => {
+    const index = attachedIndex(u);
+    const line = index === -1 ? null : lines[index];
+    return (
+      <>
+        <ActionButton onClick={() => attach(u)} reason={line ? "Attached — set its quantity below." : null}>Attach to this assembly</ActionButton>
+        {line && (
+          <div className="space-y-1 rounded-md bg-green-50 p-2" data-testid="attached-here">
+            <div className="flex flex-wrap items-end gap-2">
+              <label className="text-sm font-medium">
+                Attached — quantity ({quantityUnitWords(u.unitBasis)})
+                <input
+                  className="field mt-1 w-32 text-right"
+                  inputMode="decimal"
+                  value={line.quantity}
+                  onChange={(e) => setQuantity(index, e.target.value)}
+                  disabled={save.isPending}
+                  aria-label={`Attached quantity (${quantityUnitWords(u.unitBasis)}) of ${u.fullDescription}`}
+                />
+              </label>
+              <button className="btn btn-secondary" type="button" onClick={() => remove(index)} disabled={save.isPending} aria-label={`Take ${u.fullDescription} off this assembly`}>Take off this assembly</button>
+            </div>
+            {!line.missing && <p className="text-sm">Line hours: {hoursWords(perLine[index])}</p>}
+          </div>
+        )}
+      </>
+    );
   };
 
   const title = assembly ? "Edit RCE Labor Assembly" : "New RCE Labor Assembly";
@@ -159,17 +220,38 @@ export function RceAssemblyForm({ assembly, onSaved, onCancel }: { assembly: Ass
 
       {attaching && (
         <div className="space-y-3 rounded-md border border-rce-border p-3" aria-label="Attach a NECA unit" role="group">
-          <h4 className="text-sm font-semibold">Search NECA rows to attach</h4>
-          <NecaSearchBox
-            newestEditionOnly
-            placeholder="for example: 4-inch square box"
-            renderUnit={(u) => (
-              <li key={u.id} className="space-y-2 py-3" data-testid="attach-result">
-                <NecaUnitSummary unit={u} />
-                <ActionButton onClick={() => attach(u)} reason={attached(u) ? "Already attached" : null}>Attach to this assembly</ActionButton>
-              </li>
-            )}
-          />
+          <div className="flex flex-wrap gap-2" role="group" aria-label="How to find the NECA row">
+            <button className={`btn ${finder === "browse" ? "btn-primary" : "btn-secondary"}`} type="button" aria-pressed={finder === "browse"} onClick={() => setFinder("browse")}>Browse by section (with the PDF)</button>
+            <button className={`btn ${finder === "words" ? "btn-primary" : "btn-secondary"}`} type="button" aria-pressed={finder === "words"} onClick={() => setFinder("words")}>Search by words</button>
+          </div>
+          {/* Both finders stay mounted (the one not in use is hidden), so switching back keeps the picked section, row and PDF page. */}
+          <div hidden={finder !== "browse"}>
+            {editionsLoading
+              ? <p className="text-sm text-rce-muted">Loading…</p>
+              : newest
+                ? <AttachBrowse editionId={newest.id} editionCode={newest.code} rowNote={(u) => (attachedIndex(u) === -1 ? null : "attached")} renderSelected={(u) => (
+                    <div className="space-y-2 rounded-md border border-rce-border bg-rce-surface p-3" data-testid="browse-selected">
+                      <NecaUnitSummary unit={u} />
+                      {attachControls(u)}
+                    </div>
+                  )} />
+                : <p className="text-sm text-rce-muted">Browsing reads an approved edition. None is active yet - import one under Commercial → NECA labor units and click "Approve edition".</p>}
+          </div>
+          <div hidden={finder !== "words"} className="space-y-3">
+            <>
+              <h4 className="text-sm font-semibold">Search NECA rows to attach</h4>
+              <NecaSearchBox
+                newestEditionOnly
+                placeholder="for example: 4-inch square box"
+                renderUnit={(u) => (
+                  <li key={u.id} className="space-y-2 py-3" data-testid="attach-result">
+                    <NecaUnitSummary unit={u} />
+                    {attachControls(u)}
+                  </li>
+                )}
+              />
+            </>
+          </div>
         </div>
       )}
 

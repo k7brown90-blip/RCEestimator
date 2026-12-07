@@ -64,6 +64,14 @@ function page(opts: { assemblies?: AssemblyView[]; voided?: AssemblyView[]; unit
   vi.spyOn(necaApi, "companyUnits").mockResolvedValue(opts.units ?? []);
   vi.spyOn(necaApi, "companyHistory").mockResolvedValue([]);
   vi.spyOn(necaApi, "assemblies").mockImplementation(async (voided = false) => (voided ? opts.voided ?? [] : opts.assemblies ?? []));
+  // "Attach a NECA unit" opens on the section browser (the same one as Review), which reads the tree, the rows and the PDF.
+  vi.spyOn(necaApi, "tree").mockResolvedValue({
+    sections: [{ id: "s1", masterFormat: "26 05 33", title: "Sprocket Raceways", division: 26, parentMasterFormat: null, pageStart: 10, pageEnd: 20, rowCount: 2 }],
+    headings: [{ id: "h1", sectionId: "s1", parentId: null, title: "Sprocket Tube", depth: 1, page: 12, kind: "heading" }],
+    printedPages: { "12": 11 },
+  });
+  vi.spyOn(necaApi, "units").mockResolvedValue({ total: 2, units: [sprocket, sprocketFeet] });
+  vi.spyOn(necaApi, "source").mockResolvedValue(new Blob(["%PDF-1.4"], { type: "application/pdf" }));
   renderWithProviders(<NecaPage />, { route: "/commercial/neca" });
 }
 
@@ -71,8 +79,10 @@ const searchResult = (over: Partial<Awaited<ReturnType<typeof necaApi.search>>> 
   editionId: "e1", editionCode: "SYN_1", divisions: [26, 27], units: [sprocket, sprocketFeet, whistle], total: 3, truncated: false, assemblies: [], rceUnits: [], ...over,
 });
 
-/** Type into the search box inside `scope` and press its Search button. */
+/** Type into the search box inside `scope` and press its Search button (an assembly's attach panel is switched to "Search by words" first). */
 async function searchIn(scope: HTMLElement, text: string) {
+  const words = within(scope).queryByRole("button", { name: "Search by words" });
+  if (words) fireEvent.click(words);
   fireEvent.change(await within(scope).findByLabelText("Search"), { target: { value: text } });
   fireEvent.click(within(scope).getByRole("button", { name: "Search" }));
 }
@@ -205,9 +215,15 @@ describe("the RCE Labor Assembly form", () => {
     expect(within(attach).getByRole("heading", { name: "Search NECA rows to attach" })).toBeInTheDocument();
     expect(within(attach).getByPlaceholderText("for example: 4-inch square box")).toBeInTheDocument();
     fireEvent.click(within(results[0]).getByRole("button", { name: "Attach to this assembly" }));
-    // Already attached: greyed WITH the reason.
-    expect(within(attach).getAllByTestId("attach-result")[0]).toHaveTextContent("Already attached");
-    expect(within(within(attach).getAllByTestId("attach-result")[0]).getByRole("button", { name: "Attach to this assembly" })).toBeDisabled();
+    // Attached: greyed WITH the reason, and the quantity is set right on that row (the list at the top can be scrolled out of sight).
+    const first = within(attach).getAllByTestId("attach-result")[0];
+    expect(first).toHaveTextContent("Attached — set its quantity below.");
+    expect(within(first).getByRole("button", { name: "Attach to this assembly" })).toBeDisabled();
+    const inRow = within(first).getByRole("textbox", { name: /^Attached quantity \(each\)/ });
+    expect(inRow).toHaveValue("1");
+    fireEvent.change(inRow, { target: { value: "2" } });
+    expect(within(within(form).getAllByTestId("form-line")[0]).getByRole("textbox", { name: /Quantity \(each\)/ })).toHaveValue("2");
+    expect(within(first).getByText(/^Line hours:/)).toBeInTheDocument();
     fireEvent.click(within(within(attach).getAllByTestId("attach-result")[1]).getByRole("button", { name: "Attach to this assembly" }));
     fireEvent.click(within(within(attach).getAllByTestId("attach-result")[2]).getByRole("button", { name: "Attach to this assembly" }));
 
@@ -216,7 +232,7 @@ describe("the RCE Labor Assembly form", () => {
     // The quantity is labelled with the unit: each for the E row, feet for the LF row.
     const q1 = within(lines[0]).getByRole("textbox", { name: /Quantity \(each\)/ });
     const q2 = within(lines[1]).getByRole("textbox", { name: /Quantity \(feet\)/ });
-    expect(q1).toHaveValue("1");
+    expect(q1).toHaveValue("2");
     fireEvent.change(q1, { target: { value: "3" } });
     fireEvent.change(q2, { target: { value: "12.5" } });
     // Each line shows its own hours live: per-unit x quantity.
@@ -249,6 +265,38 @@ describe("the RCE Labor Assembly form", () => {
     });
   });
 
+  it("'Attach a NECA unit' opens on Browse by section: pick a section, click a row, the PDF moves to its page, attach it and set its quantity there", async () => {
+    page();
+    const create = vi.spyOn(necaApi, "createAssembly").mockResolvedValue(assembly());
+    fireEvent.click(await screen.findByRole("button", { name: "New RCE Labor Assembly" }));
+    const form = await screen.findByRole("form", { name: "New RCE Labor Assembly" });
+    fireEvent.change(within(form).getByLabelText("Name"), { target: { value: "Sprocket drop kit" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Attach a NECA unit" }));
+    const attach = within(form).getByRole("group", { name: "Attach a NECA unit" });
+    expect(within(attach).getByRole("button", { name: "Browse by section (with the PDF)" })).toHaveAttribute("aria-pressed", "true");
+    const browse = within(attach).getByTestId("attach-browse");
+    expect(within(browse).getByText(/Browse SYN_1 by section/)).toBeInTheDocument();
+    expect(within(browse).getByLabelText("Find a section")).toBeInTheDocument();
+
+    fireEvent.click(await within(browse).findByRole("button", { name: /26 05 33 Sprocket Raceways/ }));
+    await waitFor(() => expect(necaApi.units).toHaveBeenCalledWith("e1", { sectionId: "s1" }));
+    fireEvent.click(await within(browse).findByRole("button", { name: /^1\/2-inch/ }));
+    expect(await within(browse).findByText("The printed page — Printed page 11")).toBeInTheDocument();
+
+    const picked = within(browse).getByTestId("browse-selected");
+    expect(picked).toHaveTextContent("26 05 33 › Sprocket Tube › 1/2-inch");
+    fireEvent.click(within(picked).getByRole("button", { name: "Attach to this assembly" }));
+    expect(within(picked).getByRole("button", { name: "Attach to this assembly" })).toBeDisabled();
+    // The row list marks it, and its quantity is set right there.
+    expect(within(browse).getByRole("button", { name: /^1\/2-inch attached/ })).toBeInTheDocument();
+    fireEvent.change(within(picked).getByRole("textbox", { name: /^Attached quantity \(each\)/ }), { target: { value: "4" } });
+    expect(within(within(form).getAllByTestId("form-line")[0]).getByRole("textbox", { name: /Quantity \(each\)/ })).toHaveValue("4");
+
+    fireEvent.click(within(form).getByRole("button", { name: "Save RCE Labor Assembly" }));
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+    expect(create.mock.calls[0][0]).toEqual({ name: "Sprocket drop kit", notes: null, lines: [{ necaUnitId: "u1", quantity: "4" }], sectionId: "s1", headingId: "h1" });
+  });
+
   it("the attach search shows NECA rows only (no assemblies inside an assembly)", async () => {
     page();
     vi.spyOn(necaApi, "search").mockResolvedValue(searchResult({ assemblies: [{ ...assembly(), beforeUnitId: "u1" }], rceUnits: [companyUnit()] }));
@@ -275,6 +323,8 @@ describe("the RCE Labor Assembly form", () => {
     fireEvent.click(within(form).getByRole("button", { name: "Attach a NECA unit" }));
     await searchIn(within(form).getByRole("group", { name: "Attach a NECA unit" }), "sprocket");
     fireEvent.click(within((await within(form).findAllByTestId("attach-result"))[0]).getByRole("button", { name: "Attach to this assembly" }));
+    // Attaching clears the earlier "Attach at least one" message - it must not stay up once a unit is on the assembly.
+    expect(within(form).queryByText("Attach at least one NECA unit.")).not.toBeInTheDocument();
     fireEvent.change(within(form).getByRole("textbox", { name: /Quantity \(each\)/ }), { target: { value: "0" } });
     fireEvent.click(within(form).getByRole("button", { name: "Save RCE Labor Assembly" }));
     expect(await within(form).findByRole("alert")).toHaveTextContent("the quantity must be more than zero.");
