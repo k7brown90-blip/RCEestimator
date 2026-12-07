@@ -117,6 +117,13 @@ const messageSchema = z.object({
   smsConsent: z.boolean().optional(),
   /** What the website saw the visitor typing on. Anything else is dropped, never a 400. */
   device: z.enum(["phone", "computer"]).optional().catch(undefined),
+  // GOOGLE ADS ATTRIBUTION (2026-12-07, resumed chats): the website re-sends the stored tracking with every
+  // message, because a chat resumed from this tab may have started before the ad landing. z.unknown() on
+  // purpose — a message is never refused over a tracking field; cleaned below.
+  utmSource: z.unknown().optional(),
+  utmMedium: z.unknown().optional(),
+  utmCampaign: z.unknown().optional(),
+  gclid: z.unknown().optional(),
 });
 
 bookingChatRouter.post("/:token/message", door(async (req, res) => {
@@ -125,7 +132,12 @@ bookingChatRouter.post("/:token/message", door(async (req, res) => {
     res.status(400).json({ error: "bad_request", reply: "I didn't catch that. Could you type it again?" });
     return;
   }
-  const out = await handleMessage(String(req.params.token), body.data.text, body.data.smsConsent, body.data.device);
+  const out = await handleMessage(String(req.params.token), body.data.text, body.data.smsConsent, body.data.device, {
+    utmSource: cleanAttribution(body.data.utmSource, 200),
+    utmMedium: cleanAttribution(body.data.utmMedium, 200),
+    utmCampaign: cleanAttribution(body.data.utmCampaign, 200),
+    gclid: cleanAttribution(body.data.gclid, 512),
+  });
   if (!out.found) {
     res.status(404).json(NOT_FOUND);
     return;

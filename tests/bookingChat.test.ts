@@ -340,6 +340,49 @@ describe("chat start carries Google Ads attribution", () => {
   });
 });
 
+// GOOGLE ADS ATTRIBUTION (2026-12-07, plan chat-ad-tracking-resume): a chat RESUMED from the visitor's tab may
+// have started before the ad landing, so the website re-sends the stored tracking with every message.
+async function leadFromMessage(token: string, extra: Record<string, unknown>, phone: string) {
+  script(
+    call("update_work_order", { original_request: "Panel buzzing", name: `${TAG} Resumed Visitor`, phone, email: "resumed.visitor@example.com", address: "4 Ad Lane, Franklin, TN 37064" }),
+    say("Thanks."),
+  );
+  const res = await send(token, "Panel is buzzing", extra);
+  return { res, chat: await prisma.bookingChat.findUniqueOrThrow({ where: { token }, include: { lead: true } }) };
+}
+
+describe("a message fills ad tracking on a chat that started without it", () => {
+  it("a chat started bare takes the message's tracking, and the Lead it creates is google with all four", async () => {
+    const started = await start();
+    const { res, chat } = await leadFromMessage(started.body.token,
+      { utmSource: "google", utmMedium: "cpc", utmCampaign: "tracking_test", gclid: "test_gclid_123" }, "615-555-0181");
+    expect(res.status).toBe(200);
+    expect(chat).toMatchObject({ platform: "google", utmSource: "google", utmMedium: "cpc", utmCampaign: "tracking_test", gclid: "test_gclid_123" });
+    expect(chat.lead).toMatchObject({ platform: "google", utmSource: "google", utmMedium: "cpc", utmCampaign: "tracking_test", gclid: "test_gclid_123" });
+  });
+
+  it("never overwrites tracking the start stored", async () => {
+    const started = await startWith({ utmSource: "google", utmCampaign: "first", gclid: "first_gclid" });
+    const { chat } = await leadFromMessage(started.body.token, { utmSource: "bing", utmCampaign: "second", gclid: "second_gclid" }, "615-555-0182");
+    expect(chat.lead).toMatchObject({ utmSource: "google", utmCampaign: "first", gclid: "first_gclid", platform: "google" });
+  });
+
+  it("keeps a ?src= platform while still filling the tracking fields", async () => {
+    const started = await start("nextdoor");
+    const { chat } = await leadFromMessage(started.body.token, { gclid: "abc123" }, "615-555-0183");
+    expect(chat.platform).toBe("nextdoor");
+    expect(chat.lead).toMatchObject({ platform: "nextdoor", gclid: "abc123" });
+  });
+
+  it("junk tracking on a message never causes a 400 and stores nothing", async () => {
+    const started = await start();
+    const { res, chat } = await leadFromMessage(started.body.token, { utmSource: 42, gclid: { a: 1 }, utmMedium: "   " }, "615-555-0184");
+    expect(res.status).toBe(200);
+    expect([chat.utmSource, chat.utmMedium, chat.gclid, chat.platform]).toEqual([null, null, null, null]);
+    expect([chat.lead!.utmSource, chat.lead!.gclid, chat.lead!.platform]).toEqual([null, null, null]);
+  });
+});
+
 describe("update_work_order", () => {
   it("creates no Lead until a phone number arrives, and never takes status or appointment from the model", async () => {
     const { body } = await start("gbp");

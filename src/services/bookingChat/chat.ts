@@ -182,17 +182,27 @@ export async function handleMessage(
   text: string,
   smsConsent: boolean | undefined,
   device?: "phone" | "computer",
+  attribution?: MessageAttribution,
 ): Promise<MessageOutcome> {
   const chat = await loadChat(token);
   if (!chat) return { found: false };
-  return { found: true, result: await withChatLock(chat.id, () => runMessage(chat.id, text, smsConsent, device)) };
+  return { found: true, result: await withChatLock(chat.id, () => runMessage(chat.id, text, smsConsent, device, attribution)) };
 }
+
+/** The stored ad tracking the website re-sends with each message, already cleaned by the route. */
+export type MessageAttribution = {
+  utmSource?: string | null;
+  utmMedium?: string | null;
+  utmCampaign?: string | null;
+  gclid?: string | null;
+};
 
 async function runMessage(
   chatId: string,
   text: string,
   smsConsent: boolean | undefined,
   device?: "phone" | "computer",
+  attribution?: MessageAttribution,
 ): Promise<MessageResult> {
   // Re-read under the lock: the previous turn may just have changed it.
   const chat = await prisma.bookingChat.findUnique({ where: { id: chatId }, include: { lead: true } });
@@ -207,6 +217,28 @@ async function runMessage(
   // (true); an unticked one writes NOTHING - `false` now means one thing only, that the person replied STOP (routes/inboundSms.ts).
   if (smsConsent === true && chat.lead) {
     await prisma.lead.update({ where: { id: chat.lead.id }, data: { smsConsent: true } });
+  }
+
+  // GOOGLE ADS ATTRIBUTION (2026-12-07, resumed chats): a chat resumed from the visitor's tab may have been
+  // started before the ad landing, so it holds no tracking. Fill it from this message — only when the chat
+  // holds none, never overwriting what the start stored, and a ?src= platform is never replaced. Written
+  // BEFORE the model turn, because the lead create (tools.ts) re-reads the chat and copies these onto the Lead.
+  const msgUtmSource = attribution?.utmSource ?? null;
+  const msgGclid = attribution?.gclid ?? null;
+  const chatHasAttribution = Boolean(chat.utmSource || chat.utmMedium || chat.utmCampaign || chat.gclid);
+  const messageHasAttribution = Boolean(msgUtmSource || attribution?.utmMedium || attribution?.utmCampaign || msgGclid);
+  if (!chatHasAttribution && messageHasAttribution) {
+    const isGoogle = Boolean(msgGclid) || msgUtmSource?.toLowerCase() === "google";
+    await prisma.bookingChat.update({
+      where: { id: chatId },
+      data: {
+        utmSource: msgUtmSource,
+        utmMedium: attribution?.utmMedium ?? null,
+        utmCampaign: attribution?.utmCampaign ?? null,
+        gclid: msgGclid,
+        ...(chat.platform === null && isGoogle ? { platform: "google" } : {}),
+      },
+    });
   }
 
   const ctx: ToolContext = { chatId, smsConsent, device, ended: false, summaries: [] };
