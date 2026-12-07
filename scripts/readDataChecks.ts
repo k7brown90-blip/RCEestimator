@@ -17,6 +17,9 @@
  *      can retire (PUNCHLIST K5).
  *   4. Live card charges with no P.O., by kind — only MATERIALS must be on a P.O.
  *   5. With --cards: every card row with its Stripe ids and raw v2 status fields.
+ *   6. Price Book sector values (2026-12-06): every distinct PriceBookAtomic.sector as stored, and how many rows would count as a
+ *      Commercial item under the new rule (sector "Commercial", any case, spaces ignored). Read before the Commercial-items feature ships:
+ *      a row that already counts would leave every service list the day it deploys.
  */
 
 import { PrismaClient } from "@prisma/client";
@@ -100,6 +103,20 @@ async function main(): Promise<void> {
       ].join("  "));
     }
   }
+
+  // 6. Price Book sector values. groupBy is a count over the stored text; each value is printed in double quotes so a trailing space or a
+  //    different case is visible. The "Commercial item" rule is written out here on purpose (this file stands alone): the sector, trimmed
+  //    and lower-cased, is exactly "commercial". "Light Commercial" is not Commercial.
+  const sectorGroups = await prisma.priceBookAtomic.groupBy({ by: ["sector"], _count: { _all: true } });
+  sectorGroups.sort((a, b) => b._count._all - a._count._all);
+  let wouldBeCommercial = 0;
+  console.log(`6. Price Book sector values (${sectorGroups.length} distinct):`);
+  for (const g of sectorGroups) {
+    const counts = (g.sector ?? "").trim().toLowerCase() === "commercial";
+    if (counts) wouldBeCommercial += g._count._all;
+    console.log(`   ${g.sector === null ? "(null)" : JSON.stringify(g.sector)}: ${g._count._all} item(s)${counts ? "  <- counts as a Commercial item" : ""}`);
+  }
+  console.log(`   Items that would count as Commercial under the new rule: ${wouldBeCommercial}`);
 }
 
 main()
