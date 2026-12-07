@@ -16,6 +16,7 @@ import { rateLimit } from "express-rate-limit";
 import { z } from "zod";
 import { requireWebhookSecret } from "../middleware/webhookSecret";
 import { logSystemEvent } from "../services/systemEvents";
+import { cleanAttribution } from "../lib/attribution";
 import {
   bytesMatchImageType,
   handleMessage,
@@ -77,7 +78,15 @@ const NOT_FOUND = { error: "chat_not_found", reply: `I can't find that conversat
 
 // ── POST /booking-chat/start ─────────────────────────────────────────────────
 
-const startSchema = z.object({ src: z.string().max(200).optional() }).strip();
+// GOOGLE ADS ATTRIBUTION (2026-12-07): the four tracking values are z.unknown() on purpose — a chat is
+// never refused over a tracking field. They are cleaned (string only, trimmed, sliced) in the handler.
+const startSchema = z.object({
+  src: z.string().max(200).optional(),
+  utmSource: z.unknown().optional(),
+  utmMedium: z.unknown().optional(),
+  utmCampaign: z.unknown().optional(),
+  gclid: z.unknown().optional(),
+}).strip();
 
 bookingChatRouter.post("/start", door(async (req, res) => {
   const body = startSchema.safeParse(req.body ?? {});
@@ -85,7 +94,14 @@ bookingChatRouter.post("/start", door(async (req, res) => {
     res.status(400).json({ error: "bad_request", reply: FALLBACK_REPLY });
     return;
   }
-  const result = await startChat({ src: body.data.src, visitorIp: visitorIp(req) });
+  const result = await startChat({
+    src: body.data.src,
+    visitorIp: visitorIp(req),
+    utmSource: cleanAttribution(body.data.utmSource, 200),
+    utmMedium: cleanAttribution(body.data.utmMedium, 200),
+    utmCampaign: cleanAttribution(body.data.utmCampaign, 200),
+    gclid: cleanAttribution(body.data.gclid, 512),
+  });
   if (!result.ok) {
     res.status(429).json({ error: "too_many_chats", reply: result.reply });
     return;

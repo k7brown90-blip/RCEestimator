@@ -320,6 +320,11 @@ async function updateWorkOrder(rawArgs: unknown, ctx: ToolContext): Promise<Tool
             address: a.address ?? null,
             source: "web",
             platform: chat.platform,
+            // GOOGLE ADS ATTRIBUTION (2026-12-07): carried from the chat start onto the new Lead only.
+            utmSource: chat.utmSource,
+            utmMedium: chat.utmMedium,
+            utmCampaign: chat.utmCampaign,
+            gclid: chat.gclid,
             notes,
             urgentFlag: priority,
             // Kyle 2026-11-26: true when the website sent a ticked box, otherwise null. Never false: false means the person replied STOP.

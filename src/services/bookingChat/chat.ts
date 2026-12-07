@@ -127,7 +127,15 @@ export type StartResult =
   | { ok: true; token: string; reply: string }
   | { ok: false; reply: string };
 
-export async function startChat(input: { src?: string | null; visitorIp?: string | null }): Promise<StartResult> {
+export async function startChat(input: {
+  src?: string | null;
+  visitorIp?: string | null;
+  // GOOGLE ADS ATTRIBUTION (2026-12-07): already cleaned by the route; copied onto the Lead the chat creates.
+  utmSource?: string | null;
+  utmMedium?: string | null;
+  utmCampaign?: string | null;
+  gclid?: string | null;
+}): Promise<StartResult> {
   const visitorIpHash = input.visitorIp ? hashVisitorIp(input.visitorIp) : null;
 
   if (visitorIpHash) {
@@ -143,12 +151,21 @@ export async function startChat(input: { src?: string | null; visitorIp?: string
   }
 
   const src = input.src?.trim().slice(0, 100) || null;
+  const utmSource = input.utmSource ?? null;
+  const gclid = input.gclid ?? null;
+  // A ?src= keeps deciding the platform exactly as before. With no src, a Google click id or utm_source=google
+  // makes it a Google lead (same rule as POST /leads), so the Lead reads "web · google", not "web · unknown".
+  const platform = src ? platformFromSrc(src) : gclid || utmSource?.toLowerCase() === "google" ? "google" : null;
   const token = crypto.randomBytes(32).toString("base64url");
   await prisma.bookingChat.create({
     data: {
       token,
       srcParam: src,
-      platform: platformFromSrc(src),
+      platform,
+      utmSource,
+      utmMedium: input.utmMedium ?? null,
+      utmCampaign: input.utmCampaign ?? null,
+      gclid,
       visitorIpHash,
       transcriptJson: JSON.stringify([entry("assistant", BOOKING_CHAT_GREETING)]),
     },

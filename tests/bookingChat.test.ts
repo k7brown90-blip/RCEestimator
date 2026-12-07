@@ -259,6 +259,87 @@ describe("POST /booking-chat/start", () => {
   });
 });
 
+// GOOGLE ADS ATTRIBUTION (2026-12-07, plan chat-ad-tracking): the chat start carries the visitor's stored
+// UTM tags + gclid, and the Lead the chat creates inherits them.
+async function startWith(body: Record<string, unknown>) {
+  const res = await authed(request(app).post("/booking-chat/start").set("x-visitor-ip", freshIp())).send(body);
+  if (res.body.token) tokens.push(res.body.token);
+  return res;
+}
+
+async function leadFromChat(token: string, phone = "615-555-0177") {
+  script(
+    call("update_work_order", { original_request: "Panel buzzing", name: `${TAG} Ad Visitor`, phone, email: "ad.visitor@example.com", address: "3 Ad Lane, Franklin, TN 37064" }),
+    say("Thanks."),
+  );
+  await send(token, "Panel is buzzing");
+  return prisma.bookingChat.findUniqueOrThrow({ where: { token }, include: { lead: true } });
+}
+
+describe("chat start carries Google Ads attribution", () => {
+  it("no src + attribution: chat is google and the created Lead has all four fields and platform google", async () => {
+    const res = await startWith({ utmSource: "google", utmMedium: "cpc", utmCampaign: "panel-upgrade", gclid: "Cj0KCQ-test-gclid" });
+    expect(res.status).toBe(201);
+    const early = await prisma.bookingChat.findUniqueOrThrow({ where: { token: res.body.token } });
+    expect(early).toMatchObject({ platform: "google", utmSource: "google", utmMedium: "cpc", utmCampaign: "panel-upgrade", gclid: "Cj0KCQ-test-gclid" });
+
+    const chat = await leadFromChat(res.body.token);
+    expect(chat.lead).not.toBeNull();
+    expect(chat.lead).toMatchObject({
+      platform: "google", utmSource: "google", utmMedium: "cpc", utmCampaign: "panel-upgrade", gclid: "Cj0KCQ-test-gclid",
+    });
+  });
+
+  it("a gclid alone, or utm_source=Google alone, makes the chat google; another source with no gclid stays null", async () => {
+    const g = await startWith({ gclid: "abc123" });
+    expect((await prisma.bookingChat.findUniqueOrThrow({ where: { token: g.body.token } })).platform).toBe("google");
+    const u = await startWith({ utmSource: "GOOGLE" });
+    expect((await prisma.bookingChat.findUniqueOrThrow({ where: { token: u.body.token } })).platform).toBe("google");
+    const o = await startWith({ utmSource: "newsletter", utmMedium: "email" });
+    const other = await prisma.bookingChat.findUniqueOrThrow({ where: { token: o.body.token } });
+    expect(other.platform).toBeNull();
+    expect(other.utmSource).toBe("newsletter");
+  });
+
+  it("a ?src= still decides the platform even when a gclid is present; the tracking fields are kept", async () => {
+    const res = await startWith({ src: "nextdoor", gclid: "abc123", utmSource: "google" });
+    const chat = await prisma.bookingChat.findUniqueOrThrow({ where: { token: res.body.token } });
+    expect(chat.platform).toBe("nextdoor"); // exactly what platformFromSrc("nextdoor") gives today, not google
+    expect(chat.srcParam).toBe("nextdoor");
+    expect(chat.gclid).toBe("abc123");
+    const withLead = await leadFromChat(res.body.token);
+    expect(withLead.lead).toMatchObject({ platform: "nextdoor", gclid: "abc123", utmSource: "google" });
+  });
+
+  it("junk types never cause a 400 and are dropped; over-long values are sliced; blanks are null", async () => {
+    const junk = await startWith({ utmSource: 42, utmMedium: { a: 1 }, utmCampaign: ["x"], gclid: true });
+    expect(junk.status).toBe(201);
+    const j = await prisma.bookingChat.findUniqueOrThrow({ where: { token: junk.body.token } });
+    expect([j.utmSource, j.utmMedium, j.utmCampaign, j.gclid, j.platform]).toEqual([null, null, null, null, null]);
+
+    const long = await startWith({ utmSource: "s".repeat(500), utmMedium: "  m  ", utmCampaign: "c".repeat(300), gclid: "g".repeat(900) });
+    expect(long.status).toBe(201);
+    const l = await prisma.bookingChat.findUniqueOrThrow({ where: { token: long.body.token } });
+    expect(l.utmSource).toBe("s".repeat(200));
+    expect(l.utmMedium).toBe("m");
+    expect(l.utmCampaign).toBe("c".repeat(200));
+    expect(l.gclid).toBe("g".repeat(512));
+
+    const blank = await startWith({ utmSource: "   ", gclid: "" });
+    expect(blank.status).toBe(201);
+    const b = await prisma.bookingChat.findUniqueOrThrow({ where: { token: blank.body.token } });
+    expect([b.utmSource, b.gclid, b.platform]).toEqual([null, null, null]);
+  });
+
+  it("a chat started with nothing has all four null, and its Lead has none", async () => {
+    const res = await start();
+    const early = await prisma.bookingChat.findUniqueOrThrow({ where: { token: res.body.token } });
+    expect([early.utmSource, early.utmMedium, early.utmCampaign, early.gclid, early.platform]).toEqual([null, null, null, null, null]);
+    const chat = await leadFromChat(res.body.token);
+    expect([chat.lead!.utmSource, chat.lead!.utmMedium, chat.lead!.utmCampaign, chat.lead!.gclid]).toEqual([null, null, null, null]);
+  });
+});
+
 describe("update_work_order", () => {
   it("creates no Lead until a phone number arrives, and never takes status or appointment from the model", async () => {
     const { body } = await start("gbp");

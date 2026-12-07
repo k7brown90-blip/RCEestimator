@@ -1728,6 +1728,11 @@ model BookingChat {
   status          String    @default("open")
   srcParam        String? // raw ?src= value from the page
   platform        String? // mapped via shared/leadPlatform.ts
+  // GOOGLE ADS ATTRIBUTION (2026-12-07): the stored landing-page UTM tags and Google click id the website sends at chat start; copied onto the Lead the chat creates.
+  utmSource       String?
+  utmMedium       String?
+  utmCampaign     String?
+  gclid           String?
   priority        Boolean   @default(false)
   priorityQuote   String? // the customer's exact words
   // Customer-provided text recorded as written, NOT numbers.

@@ -159,6 +159,7 @@ import { collectedOf } from "./services/paymentRefunds";
 import { closeOutMaterialWarning, consumeForJob, jobMaterials, materialNeedListForJob, returnForJob } from "./services/jobMaterials";
 import { renderMaterialsListPdf } from "./services/materialsListPdf";
 import { parseJsonStringArray } from "./lib/json";
+import { cleanAttribution } from "./lib/attribution";
 import { findCustomerMatches, findLeadMatches } from "./services/customerMatch";
 import { KNOWN_JURISDICTION_IDS } from "./services/jurisdictionResolver";
 import { requireWebhookSecret } from "./middleware/webhookSecret";
@@ -499,12 +500,6 @@ app.get("/calls/daily-summary", requireWebhookSecret, asyncHandler(async (_req, 
 }));
 
 // ─── LEAD WEBHOOK (no JWT — uses shared secret) ────────────────────────────
-/** One Google Ads attribution value off the intake body: a string, trimmed, sliced to `max`, blank -> null. */
-function cleanAttribution(value: unknown, max: number): string | null {
-  if (typeof value !== "string") return null;
-  return value.trim().slice(0, max) || null;
-}
-
 app.post("/leads", asyncHandler(async (req, res) => {
   const secret = req.headers["webhook_secret"];
   if (!process.env.WEBHOOK_SECRET || secret !== process.env.WEBHOOK_SECRET) {
