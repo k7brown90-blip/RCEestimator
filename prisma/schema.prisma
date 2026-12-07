@@ -1628,6 +1628,13 @@ model Lead {
   // (web form where known, Kyle or Savannah on a phone lead), carried onto the Customer at
   // convert. Null = never recorded; reports bucket that as "unknown".
   platform          String?
+  // GOOGLE ADS ATTRIBUTION (2026-12-07, Google Ads tracking gate): the landing-page UTM tags and the
+  // Google click id, captured by the website quick form and posted to POST /leads. Read-only intake
+  // facts: nothing edits them after the lead lands. Null = the visitor arrived without them.
+  utmSource         String?
+  utmMedium         String?
+  utmCampaign       String?
+  gclid             String?
   // "new" | "contacted" | "converted" | "lost". CONVERTED = an OPPORTUNITY (Kyle, 2026-09-20:
   // "When a lead gets converted it should be considered an opportunity"): account + address +
   // job created and the account enrolled on the newsletter list. Nothing is WON at the lead

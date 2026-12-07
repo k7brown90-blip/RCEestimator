@@ -499,6 +499,12 @@ app.get("/calls/daily-summary", requireWebhookSecret, asyncHandler(async (_req, 
 }));
 
 // ─── LEAD WEBHOOK (no JWT — uses shared secret) ────────────────────────────
+/** One Google Ads attribution value off the intake body: a string, trimmed, sliced to `max`, blank -> null. */
+function cleanAttribution(value: unknown, max: number): string | null {
+  if (typeof value !== "string") return null;
+  return value.trim().slice(0, max) || null;
+}
+
 app.post("/leads", asyncHandler(async (req, res) => {
   const secret = req.headers["webhook_secret"];
   if (!process.env.WEBHOOK_SECRET || secret !== process.env.WEBHOOK_SECRET) {
@@ -506,7 +512,7 @@ app.post("/leads", asyncHandler(async (req, res) => {
     return;
   }
 
-  const body = req.body as { name?: string; email?: string; phone?: string; source?: string; platform?: string; notes?: string; address?: string; jobType?: string; callType?: string; referredBy?: string; urgentFlag?: boolean; warrantyCall?: boolean; warrantyNote?: string; estimateId?: string; existingVisitId?: string; contactPreference?: string; leadStatus?: string; bestTimeToReach?: string; customerId?: string; propertyId?: string; smsConsent?: boolean };
+  const body = req.body as { name?: string; email?: string; phone?: string; source?: string; platform?: string; notes?: string; address?: string; jobType?: string; callType?: string; referredBy?: string; urgentFlag?: boolean; warrantyCall?: boolean; warrantyNote?: string; estimateId?: string; existingVisitId?: string; contactPreference?: string; leadStatus?: string; bestTimeToReach?: string; customerId?: string; propertyId?: string; smsConsent?: boolean; utmSource?: unknown; utmMedium?: unknown; utmCampaign?: unknown; gclid?: unknown };
   if (!body.name || typeof body.name !== "string" || !body.name.trim()) {
     res.status(400).json({ error: "name is required" });
     return;
@@ -516,7 +522,20 @@ app.post("/leads", asyncHandler(async (req, res) => {
   // Normalised loosely and never refused — the site is outside this repo and a misspelt value
   // must not cost a lead. Unrecognised -> null ("unknown" in the funnel), logged so the site
   // can be corrected.
-  const platform = normalizeLeadPlatform(body.platform);
+  // GOOGLE ADS ATTRIBUTION (2026-12-07, Google Ads tracking gate): the landing-page UTM tags and the
+  // Google click id from the website quick form. Trimmed, empty -> null, SLICED to a cap and never
+  // refused: a lead must not be lost over a tracking field.
+  const utmSource = cleanAttribution(body.utmSource, 200);
+  const utmMedium = cleanAttribution(body.utmMedium, 200);
+  const utmCampaign = cleanAttribution(body.utmCampaign, 200);
+  const gclid = cleanAttribution(body.gclid, 512);
+  // No platform sent, but the lead carries a Google click id or utm_source=google -> it is a Google
+  // lead, so the drawer reads "web · google", not "web · unknown". A platform that WAS sent is never
+  // overridden ("sent" = non-blank; a blank one is no platform at all).
+  const platformSent = typeof body.platform === "string" ? body.platform.trim() !== "" : body.platform != null;
+  const platform = !platformSent && (gclid || utmSource?.toLowerCase() === "google")
+    ? "google"
+    : normalizeLeadPlatform(body.platform);
   if (body.platform && !platform) {
     logSystemEvent("warn", "leads", `Intake sent an unrecognised platform "${String(body.platform)}" — stored as unknown`, {
       route: "POST /leads", name: body.name.trim(), source: body.source ?? "email",
@@ -530,6 +549,10 @@ app.post("/leads", asyncHandler(async (req, res) => {
       phone: body.phone?.trim() || null,
       source: body.source || "email",
       platform,
+      utmSource,
+      utmMedium,
+      utmCampaign,
+      gclid,
       notes: body.notes?.trim() || null,
       address: body.address?.trim() || null,
       jobType: body.jobType?.trim() || null,

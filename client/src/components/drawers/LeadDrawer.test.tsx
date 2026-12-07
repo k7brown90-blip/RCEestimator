@@ -593,3 +593,42 @@ describe("LeadDrawer — the note a conversion leaves on the account", () => {
     expect(await within(dialog).findByText(/From the lead:/)).toBeInTheDocument();
   });
 });
+
+/*
+  GOOGLE ADS ATTRIBUTION (2026-12-07, Google Ads tracking gate). The drawer shows what the website
+  quick form captured: one "Ad tracking:" line, and the subtitle reads "web · google" when the server
+  tagged the platform from the click id.
+*/
+describe("LeadDrawer — Ad tracking line", () => {
+  it("shows source · medium · campaign and a Google click ID tick with the full id on hover", async () => {
+    mockCommon(lead({ source: "web", platform: "google", utmSource: "google", utmMedium: "cpc", utmCampaign: "panel-upgrades", gclid: "Cj0KCQiA-full-click-id" }));
+    renderWithProviders(<DrawerHost />, { route: "/leads?lead=lead-1" });
+    const dialog = await screen.findByRole("dialog", { name: "Jane Homeowner" });
+    const line = within(dialog).getByText("Ad tracking:").parentElement!;
+    expect(line).toHaveTextContent("Ad tracking: google · cpc · panel-upgrades · Google click ID ✓");
+    expect(within(dialog).getByText("Google click ID ✓")).toHaveAttribute("title", "Cj0KCQiA-full-click-id");
+    expect(within(dialog).getByText(/web · google · received/)).toBeInTheDocument();
+  });
+
+  it("skips blank parts, and a click id alone still shows the line", async () => {
+    mockCommon(lead({ utmSource: "google", utmMedium: "  ", utmCampaign: null, gclid: null }));
+    const first = renderWithProviders(<DrawerHost />, { route: "/leads?lead=lead-1" });
+    const dialog = await screen.findByRole("dialog", { name: "Jane Homeowner" });
+    expect(within(dialog).getByText("Ad tracking:").parentElement).toHaveTextContent(/^Ad tracking: google$/);
+    expect(within(dialog).queryByText(/Google click ID/)).not.toBeInTheDocument();
+
+    first.unmount();
+    vi.restoreAllMocks();
+    mockCommon(lead({ gclid: "Cj0KCQiA-only" }));
+    renderWithProviders(<DrawerHost />, { route: "/leads?lead=lead-1" });
+    const again = await screen.findByRole("dialog", { name: "Jane Homeowner" });
+    expect(within(again).getByText("Ad tracking:").parentElement).toHaveTextContent(/^Ad tracking: Google click ID ✓$/);
+  });
+
+  it("a lead with none of the four shows no Ad tracking line", async () => {
+    mockCommon(lead({ utmSource: null, utmMedium: null, utmCampaign: null, gclid: null }));
+    renderWithProviders(<DrawerHost />, { route: "/leads?lead=lead-1" });
+    const dialog = await screen.findByRole("dialog", { name: "Jane Homeowner" });
+    expect(within(dialog).queryByText("Ad tracking:")).not.toBeInTheDocument();
+  });
+});

@@ -194,6 +194,9 @@ export function LeadDrawer({ id, onClose }: { id: string; onClose: () => void })
   const holdsSlot = chat?.status === "held";
   const closed = lead?.status === "lost" || visit?.status === "completed" || visit?.status === "cancelled";
   const address = lead ? displayAddress(lead) : null;
+  // Google Ads attribution (2026-12-07): blanks skipped so a stray space never prints a dangling " · ".
+  const adTags = lead ? [lead.utmSource, lead.utmMedium, lead.utmCampaign].map((v) => v?.trim()).filter((v): v is string => !!v) : [];
+  const adClickId = lead?.gclid?.trim() || null;
 
   /*
     Platform beside source, because they are different facts (Kyle, 2026-09-20): source is HOW it
@@ -226,6 +229,19 @@ export function LeadDrawer({ id, onClose }: { id: string; onClose: () => void })
             {address && <p><span className="text-rce-soft">Address:</span> {address}</p>}
             {lead.jobType && <p><span className="text-rce-soft">Job type:</span> {lead.jobType}</p>}
             {lead.callType && <p><span className="text-rce-soft">Call type:</span> {lead.callType.replaceAll("_", " ")}</p>}
+            {/* Google Ads attribution (2026-12-07): source / medium / campaign, then the click id (full value on hover). */}
+            {(adTags.length > 0 || adClickId) && (
+              <p>
+                <span className="text-rce-soft">Ad tracking:</span>{" "}
+                {adTags.join(" · ")}
+                {adClickId && (
+                  <>
+                    {adTags.length > 0 ? " · " : ""}
+                    <span title={adClickId}>Google click ID ✓</span>
+                  </>
+                )}
+              </p>
+            )}
             {lead.followUpDate && <p><span className="text-rce-soft">Follow up:</span> {formatDay(lead.followUpDate)}{lead.followUpReason ? ` — ${lead.followUpReason.replaceAll("_", " ")}` : ""}</p>}
             {/* The marketplace's own page for this lead (Kyle, 2026-11-15, F3). http/https only, new tab. */}
             {lead.sourceUrl && parseSourceUrl(lead.sourceUrl).ok && (

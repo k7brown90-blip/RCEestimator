@@ -741,6 +741,14 @@ export type Lead = {
    * arrives untagged.
    */
   platform?: LeadPlatform | null;
+  /**
+   * Google Ads attribution (2026-12-07): the landing-page UTM tags and the Google click id, posted by
+   * the website quick form. Read-only intake facts; null when the visitor arrived without them.
+   */
+  utmSource?: string | null;
+  utmMedium?: string | null;
+  utmCampaign?: string | null;
+  gclid?: string | null;
   status: LeadStatus;
   leadStatus?: LeadPipelineStatus;
   notes?: string | null;
