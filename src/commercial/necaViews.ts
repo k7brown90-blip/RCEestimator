@@ -56,6 +56,8 @@ export interface NecaUnitView {
   editionId: string;
   sectionId: string;
   headingId: string | null;
+  /** The heading this row is under, for the search results and the assembly screens. null where the caller did not look it up (or the row has none). */
+  headingTitle: string | null;
   stableKey: string;
   rowLabel: string;
   fullDescription: string;
@@ -91,12 +93,14 @@ export function unitView(
   u: NecaLaborUnit,
   overrides: NecaOverride[] = [],
   section: { masterFormat: string; title: string; division: number | null } | null = null,
+  headingTitle: string | null = null,
 ): NecaUnitView {
   return {
     id: u.id,
     editionId: u.editionId,
     sectionId: u.sectionId,
     headingId: u.headingId,
+    headingTitle,
     stableKey: u.stableKey,
     rowLabel: u.rowLabel,
     fullDescription: u.fullDescription,
@@ -121,6 +125,20 @@ export function unitView(
     repeatConfirmedBy: u.repeatConfirmedBy,
     overrides: overrides.map(overrideView),
   };
+}
+
+/** A page of NECA rows as the CRM shows them: each with ITS overrides (every one, in the order added) and its section. */
+export async function withOverrides(units: NecaLaborUnit[]): Promise<NecaUnitView[]> {
+  if (units.length === 0) return [];
+  const headingIds = [...new Set(units.map((u) => u.headingId).filter((h): h is string => h !== null))];
+  const [overrides, sections, headings] = await Promise.all([
+    prisma.necaOverride.findMany({ where: { necaUnitId: { in: units.map((u) => u.id) } }, orderBy: { createdAt: "asc" } }),
+    prisma.necaSection.findMany({ where: { id: { in: [...new Set(units.map((u) => u.sectionId))] } }, select: { id: true, masterFormat: true, title: true, division: true } }),
+    headingIds.length ? prisma.necaHeading.findMany({ where: { id: { in: headingIds } }, select: { id: true, title: true } }) : Promise.resolve([]),
+  ]);
+  const sectionOf = new Map(sections.map((s) => [s.id, s]));
+  const headingOf = new Map(headings.map((h) => [h.id, h.title]));
+  return units.map((u) => unitView(u, overrides.filter((o) => o.necaUnitId === u.id), sectionOf.get(u.sectionId) ?? null, u.headingId ? headingOf.get(u.headingId) ?? null : null));
 }
 
 export interface CompanyUnitView {

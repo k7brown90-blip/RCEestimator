@@ -51,8 +51,8 @@ export const NECA_DEFAULT_DIVISIONS = [26, 27] as const;
 export const NECA_EDITION_CODE_PATTERN = /^[A-Za-z0-9_-]{3,40}$/;
 export const NECA_EDITION_CODE_TEXT = "Give the edition a code of 3 to 40 letters, numbers, underscores or dashes, like NECA_2019_2020.";
 
-/** The text printed on a company unit and on an override wherever they appear next to NECA's own rows (blueprint 4.4). */
-export const COMPANY_UNIT_LABEL = "Company unit";
+/** The text printed on an RCE labor unit (the table is still CompanyLaborUnit; Kyle, 2026-12-06: "label them RCE labor units") and on an override wherever they appear next to NECA's own rows (blueprint 4.4). */
+export const COMPANY_UNIT_LABEL = "RCE labor unit";
 export const OVERRIDE_LABEL = "Override";
 
 export const NECA_READ_ONLY_TEXT = "This edition is approved, so it is read-only. NECA's numbers cannot be edited; add an override on the row instead.";

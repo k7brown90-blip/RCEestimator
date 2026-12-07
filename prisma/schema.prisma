@@ -4702,6 +4702,7 @@ model NecaSection {
   sortOrder          Int
   headings           NecaHeading[]
   units              NecaLaborUnit[]
+  assemblies         RceLaborAssembly[]
 
   @@index([editionId, sortOrder])
   @@index([editionId, division])
@@ -4723,6 +4724,7 @@ model NecaHeading {
   kind      String
   notes     String?
   units     NecaLaborUnit[]
+  assemblies RceLaborAssembly[]
 
   @@index([editionId, sectionId, sortOrder])
   // The cascades from section and from parent heading look children up by these.
@@ -4765,6 +4767,7 @@ model NecaLaborUnit {
   repeatConfirmedAt    DateTime?
   repeatConfirmedBy    String?
   overrides            NecaOverride[]
+  assemblyLines        RceLaborAssemblyLine[]
 
   @@unique([editionId, stableKey])
   @@index([editionId, page])
@@ -4793,6 +4796,50 @@ model CompanyLaborUnit {
   createdBy            String
   createdAt            DateTime  @default(now())
   updatedAt            DateTime  @updatedAt
+}
+
+/// An RCE Labor Assembly (Kyle, 2026-12-06 evening): NECA labor units attached, each with a fixed quantity. Its hours are the sum of the
+/// attached units' hours x quantity - locked to NECA, never typed. Listed and searched beside the NECA rows of its placement
+/// (sectionId / headingId of the edition it was placed in). At most ONE live (not voided) assembly per `nameKey` - the server checks it in
+/// the same transaction as the write; an edit replaces the assembly in place. Voided with a reason, never deleted.
+model RceLaborAssembly {
+  id         String                 @id @default(cuid())
+  name       String
+  /// name trimmed, inner whitespace collapsed, lower-case - the no-duplicate check among assemblies that are not voided.
+  nameKey    String
+  sectionId  String
+  section    NecaSection            @relation(fields: [sectionId], references: [id], onDelete: Restrict)
+  headingId  String?
+  heading    NecaHeading?           @relation(fields: [headingId], references: [id], onDelete: Restrict)
+  notes      String?
+  createdBy  String
+  createdAt  DateTime               @default(now())
+  updatedAt  DateTime               @updatedAt
+  voidedAt   DateTime?
+  voidedBy   String?
+  voidReason String?
+  lines      RceLaborAssemblyLine[]
+
+  @@index([voidedAt])
+  @@index([nameKey])
+  @@index([sectionId])
+  @@index([headingId])
+}
+
+/// One NECA unit attached to an assembly, with its quantity in single units of the row's basis (each, or feet for LF/FT...). `stableKey`
+/// is copied from the unit so a newly approved edition re-prices the line by key; necaUnitId is the row it was attached from.
+model RceLaborAssemblyLine {
+  id         String           @id @default(cuid())
+  assemblyId String
+  assembly   RceLaborAssembly @relation(fields: [assemblyId], references: [id], onDelete: Cascade)
+  necaUnitId String
+  unit       NecaLaborUnit    @relation(fields: [necaUnitId], references: [id], onDelete: Restrict)
+  stableKey  String
+  quantity   Decimal          @db.Decimal(14, 4)
+  sortOrder  Int
+
+  @@unique([assemblyId, necaUnitId])
+  @@index([necaUnitId])
 }
 
 /// A company override of ONE NECA row (blueprint 4.4, power commercial_neca_import). The NECA row itself is never edited. Values

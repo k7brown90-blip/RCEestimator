@@ -13,12 +13,12 @@ interface Hours {
  * A row's three hours as printed, with the exact per-unit figure under each, and the unit in plain words ("per 100 (C)") with the printed
  * letter beside it. A blank shows "—" (never 0).
  */
-export function HoursLine({ hours, unit }: { hours: Hours; unit: string | null }) {
+export function HoursLine({ hours, unit, label }: { hours: Hours; unit: string | null; /** Replaces "Hours per each (E)" - an assembly's hours are "for one assembly". */ label?: string }) {
   const raw = [hours.rawNormal, hours.rawDifficult, hours.rawVeryDifficult];
   const per = [hours.perUnitNormal, hours.perUnitDifficult, hours.perUnitVeryDifficult];
   return (
     <div data-testid="hours-line">
-      <p className="text-xs font-semibold text-rce-muted" data-testid="unit-words">Hours {unitBasisWords(unit)}</p>
+      <p className="text-xs font-semibold text-rce-muted" data-testid="unit-words">{label ?? `Hours ${unitBasisWords(unit)}`}</p>
       <dl className="grid grid-cols-3 gap-2 text-sm">
         {NECA_COLUMNS.map((column, i) => (
           <div key={column}>

@@ -18,7 +18,9 @@
  *                    (never deleted one by one; they go only with their staged edition)
  *   NecaOverride     add / edit / remove  POST /units/:id/overrides, PATCH|DELETE /overrides/:id  [power]        -> history "override" on the NECA row
  *                    (the NECA row's own numbers are never touched; an override can be added only to an ACTIVE edition's row)
- *   CompanyLaborUnit add / edit / remove  POST|PATCH|DELETE /company-units                                       -> history on "CompanyUnit"
+ *   CompanyLaborUnit add / edit / remove  POST|PATCH|DELETE /company-units                                       -> history on "CompanyUnit" (shown as "RCE labor unit")
+ *   RceLaborAssembly create / edit / void  POST /rce-assemblies, PATCH /rce-assemblies/:id, POST /rce-assemblies/:id/void -> history on "RceLaborAssembly"
+ *                    (rceAssemblies.ts lists every write path; there is no delete)
  */
 import express from "express";
 import { Prisma, type NecaEdition, type NecaLaborUnit } from "@prisma/client";
@@ -46,10 +48,13 @@ import {
   overrideView,
   rawText,
   unitView,
+  withOverrides,
   type NecaUnitView,
 } from "./necaViews";
+import { dayOf } from "../../shared/calendarDay";
 import { getStorage, STORAGE_NOT_SET_UP_MESSAGE } from "./storage";
 import { streamStoredObject } from "./streamObject";
+import { createAssembly, getAssembly, listAssemblies, parseAssemblyInput, searchExtras, updateAssembly, voidAssembly } from "./rceAssemblies";
 
 export const necaRouter = express.Router();
 
@@ -127,8 +132,6 @@ async function loadEdition(req: express.Request): Promise<NecaEdition> {
   if (!edition) throw new HttpError(404, "That edition was not found.");
   return edition;
 }
-
-const shortDate = (d: Date | null | undefined) => (d ? d.toISOString().slice(0, 10) : "—");
 
 // ─── Editions: list, one, report, tree, rows, source PDF, history ─────────────────────────────────────
 
@@ -269,16 +272,6 @@ const unitsQuery = z.object({
   limit: z.coerce.number().int().min(1).max(500).default(300),
   offset: z.coerce.number().int().min(0).default(0),
 });
-
-async function withOverrides(units: NecaLaborUnit[]): Promise<NecaUnitView[]> {
-  if (units.length === 0) return [];
-  const [overrides, sections] = await Promise.all([
-    prisma.necaOverride.findMany({ where: { necaUnitId: { in: units.map((u) => u.id) } }, orderBy: { createdAt: "asc" } }),
-    prisma.necaSection.findMany({ where: { id: { in: [...new Set(units.map((u) => u.sectionId))] } }, select: { id: true, masterFormat: true, title: true, division: true } }),
-  ]);
-  const sectionOf = new Map(sections.map((s) => [s.id, s]));
-  return units.map((u) => unitView(u, overrides.filter((o) => o.necaUnitId === u.id), sectionOf.get(u.sectionId) ?? null));
-}
 
 necaRouter.get("/editions/:editionId/units", asyncHandler(async (req, res) => {
   const edition = await loadEdition(req);
@@ -610,11 +603,11 @@ necaRouter.get("/search", asyncHandler(async (req, res) => {
     : await prisma.necaEdition.findFirst({ where: { status: "active" }, orderBy: [{ approvedAt: "desc" }, { id: "asc" }] });
   if (editionId && (!edition || edition.status !== "active")) throw new HttpError(404, "Search reads an active edition. That one is not active.");
   if (!edition) {
-    res.json({ editionId: null, editionCode: null, divisions, units: [], total: 0, truncated: false });
+    res.json({ editionId: null, editionCode: null, divisions, units: [], total: 0, truncated: false, ...(await searchExtras(tokens, divisions, [])) });
     return;
   }
   if (tokens.length === 0) {
-    res.json({ editionId: edition.id, editionCode: edition.code, divisions, units: [], total: 0, truncated: false });
+    res.json({ editionId: edition.id, editionCode: edition.code, divisions, units: [], total: 0, truncated: false, assemblies: [], rceUnits: [] });
     return;
   }
   // position() is a plain substring test: nothing the person types is a pattern, so "3/4" or "50%" mean exactly what they say.
@@ -629,10 +622,11 @@ necaRouter.get("/search", asyncHandler(async (req, res) => {
   const units = rows.length ? await prisma.necaLaborUnit.findMany({ where: { id: { in: rows.map((r) => r.id) } } }) : [];
   const order = new Map(rows.map((r, i) => [r.id, i]));
   units.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
-  res.json({ editionId: edition.id, editionCode: edition.code, divisions, units: await withOverrides(units), total, truncated: total > units.length });
+  const extras = await searchExtras(tokens, divisions, units);
+  res.json({ editionId: edition.id, editionCode: edition.code, divisions, units: await withOverrides(units), total, truncated: total > units.length, ...extras });
 }));
 
-// ─── Company units ──────────────────────────────────────────────────────────────────────────────────
+// ─── RCE labor units (own hours) - the table is CompanyLaborUnit ──────────────────────────────────────────────────────────────────────────────────
 
 const optionalDate = (label: string) =>
   z
@@ -672,9 +666,12 @@ necaRouter.get("/company-units", asyncHandler(async (_req, res) => {
   res.json(rows.map(companyUnitView));
 }));
 
+/** The ONE history of the "RCE labor units" section: own-hours units (entity "CompanyUnit") and RCE Labor Assemblies together. An assembly's rows carry its current name as the subject. */
 necaRouter.get("/company-units/history", asyncHandler(async (_req, res) => {
-  const rows = await prisma.comHistory.findMany({ where: { entityType: "CompanyUnit" }, orderBy: [{ at: "desc" }, { id: "desc" }], take: 300 });
-  res.json(rows.map((r) => ({ id: r.id, entityType: r.entityType, field: r.field, oldValue: r.oldValue, newValue: r.newValue, by: r.by, at: r.at.toISOString(), subject: null })));
+  const rows = await prisma.comHistory.findMany({ where: { entityType: { in: ["CompanyUnit", "RceLaborAssembly"] } }, orderBy: [{ at: "desc" }, { id: "desc" }], take: 300 });
+  const assemblyIds = [...new Set(rows.filter((r) => r.entityType === "RceLaborAssembly").map((r) => r.entityId))];
+  const names = new Map((assemblyIds.length ? await prisma.rceLaborAssembly.findMany({ where: { id: { in: assemblyIds } }, select: { id: true, name: true } }) : []).map((a) => [a.id, a.name]));
+  res.json(rows.map((r) => ({ id: r.id, entityType: r.entityType, field: r.field, oldValue: r.oldValue, newValue: r.newValue, by: r.by, at: r.at.toISOString(), subject: r.entityType === "RceLaborAssembly" ? names.get(r.entityId) ?? null : null })));
 }));
 
 function hoursOf(body: Record<string, unknown>): Partial<Record<RawColumn, string | null>> {
@@ -696,7 +693,7 @@ necaRouter.post("/company-units", asyncHandler(async (req, res) => {
   const divisor = NECA_UNIT_BASIS_DIVISOR[body.unitBasis];
   const from = body.effectiveFrom ?? undefined;
   const to = body.effectiveTo ?? null;
-  if (from && to && to < from) throw new HttpError(400, "Effective to cannot be before effective from.");
+  if (from && to && dayOf(to) < dayOf(from)) throw new HttpError(400, "Effective to cannot be before effective from.");
   const by = await actorNameOf(req);
   const created = await prisma.$transaction(async (tx) => {
     const row = await tx.companyLaborUnit.create({
@@ -730,7 +727,7 @@ necaRouter.patch("/company-units/:id", asyncHandler(async (req, res) => {
   const by = await actorNameOf(req);
   const row = await prisma.$transaction(async (tx) => {
     const unit = await tx.companyLaborUnit.findUnique({ where: { id } });
-    if (!unit) throw new HttpError(404, "That company unit was not found.");
+    if (!unit) throw new HttpError(404, "That RCE labor unit was not found.");
     const entries: HistoryEntry[] = [];
     const data: Prisma.CompanyLaborUnitUncheckedUpdateInput = {};
     const note = (field: string, before: string | null, after: string | null) => {
@@ -742,13 +739,15 @@ necaRouter.patch("/company-units/:id", asyncHandler(async (req, res) => {
       const next = body.evidence ? body.evidence : null;
       if (next !== unit.evidence) { data.evidence = next; note("evidence", unit.evidence, next); }
     }
-    if (body.effectiveFrom !== undefined && body.effectiveFrom !== null && body.effectiveFrom.getTime() !== unit.effectiveFrom.getTime()) {
+    // Dates are calendar days: a date that names the day already stored is no change (the stored value may be a "now" stamp, and re-saving
+    // the picked day must not move it to midnight - or a day later).
+    if (body.effectiveFrom !== undefined && body.effectiveFrom !== null && dayOf(body.effectiveFrom) !== dayOf(unit.effectiveFrom)) {
       data.effectiveFrom = body.effectiveFrom;
-      note("effectiveFrom", shortDate(unit.effectiveFrom), shortDate(body.effectiveFrom));
+      note("effectiveFrom", dayOf(unit.effectiveFrom), dayOf(body.effectiveFrom));
     }
-    if (body.effectiveTo !== undefined && (body.effectiveTo?.getTime() ?? null) !== (unit.effectiveTo?.getTime() ?? null)) {
+    if (body.effectiveTo !== undefined && (body.effectiveTo ? dayOf(body.effectiveTo) : null) !== (unit.effectiveTo ? dayOf(unit.effectiveTo) : null)) {
       data.effectiveTo = body.effectiveTo;
-      note("effectiveTo", unit.effectiveTo ? shortDate(unit.effectiveTo) : null, body.effectiveTo ? shortDate(body.effectiveTo) : null);
+      note("effectiveTo", unit.effectiveTo ? dayOf(unit.effectiveTo) : null, body.effectiveTo ? dayOf(body.effectiveTo) : null);
     }
     let basis = unit.unitBasis;
     let divisor = unit.divisor;
@@ -780,7 +779,7 @@ necaRouter.patch("/company-units/:id", asyncHandler(async (req, res) => {
     if (RAW_COLUMNS.every((c) => finalRaw[c] === null)) throw new HttpError(400, "Keep at least one of the three hours columns.");
     const finalFrom = (data.effectiveFrom as Date | undefined) ?? unit.effectiveFrom;
     const finalTo = "effectiveTo" in data ? (data.effectiveTo as Date | null) : unit.effectiveTo;
-    if (finalTo && finalTo < finalFrom) throw new HttpError(400, "Effective to cannot be before effective from.");
+    if (finalTo && dayOf(finalTo) < dayOf(finalFrom)) throw new HttpError(400, "Effective to cannot be before effective from.");
     if (entries.length === 0) return unit;
     const next = await tx.companyLaborUnit.update({ where: { id }, data });
     await writeHistory(entries, by, tx);
@@ -794,11 +793,36 @@ necaRouter.delete("/company-units/:id", asyncHandler(async (req, res) => {
   const by = await actorNameOf(req);
   await prisma.$transaction(async (tx) => {
     const unit = await tx.companyLaborUnit.findUnique({ where: { id } });
-    if (!unit) throw new HttpError(404, "That company unit was not found.");
+    if (!unit) throw new HttpError(404, "That RCE labor unit was not found.");
     await tx.companyLaborUnit.delete({ where: { id } });
     await writeHistory([{ entityType: "CompanyUnit", entityId: id, field: "unit", oldValue: unit.description, newValue: null }], by, tx);
   });
   res.status(204).end();
+}));
+
+// ─── RCE Labor Assemblies (NECA units attached, fixed quantities; hours locked to NECA) ─────────────
+
+necaRouter.get("/rce-assemblies", asyncHandler(async (req, res) => {
+  res.json(await listAssemblies(req.query.voided === "1"));
+}));
+
+necaRouter.get("/rce-assemblies/:id", asyncHandler(async (req, res) => {
+  res.json(await getAssembly(readParam(req, "id")));
+}));
+
+necaRouter.post("/rce-assemblies", asyncHandler(async (req, res) => {
+  const input = parseAssemblyInput(req.body, true);
+  res.status(201).json(await createAssembly(input, await actorNameOf(req)));
+}));
+
+necaRouter.patch("/rce-assemblies/:id", asyncHandler(async (req, res) => {
+  const input = parseAssemblyInput(req.body, false);
+  res.json(await updateAssembly(readParam(req, "id"), input, await actorNameOf(req)));
+}));
+
+necaRouter.post("/rce-assemblies/:id/void", asyncHandler(async (req, res) => {
+  const reason = (req.body as { reason?: unknown } | undefined)?.reason;
+  res.json(await voidAssembly(readParam(req, "id"), reason, await actorNameOf(req)));
 }));
 
 // ─── Overrides of a NECA row (power commercial_neca_import) ─────────────────────────────────────────
@@ -825,7 +849,7 @@ necaRouter.post("/units/:unitId/overrides", requireKylePower(POWER), asyncHandle
   const hours = hoursOf(req.body as Record<string, unknown>);
   if (RAW_COLUMNS.every((c) => (hours[c] ?? null) === null)) throw new HttpError(400, "Enter at least one of the three hours columns.");
   const to = body.effectiveTo ?? null;
-  if (body.effectiveFrom && to && to < body.effectiveFrom) throw new HttpError(400, "Effective to cannot be before effective from.");
+  if (body.effectiveFrom && to && dayOf(to) < dayOf(body.effectiveFrom)) throw new HttpError(400, "Effective to cannot be before effective from.");
   const by = await actorNameOf(req);
   const created = await prisma.$transaction(async (tx) => {
     const unit = await tx.necaLaborUnit.findUnique({ where: { id: unitId } });
@@ -881,15 +905,17 @@ necaRouter.patch("/overrides/:id", requireKylePower(POWER), asyncHandler(async (
     }
     if (RAW_COLUMNS.every((c) => finalRaw[c] === null)) throw new HttpError(400, "Keep at least one of the three hours columns.");
     if (body.reason !== undefined) data.reason = body.reason;
-    if (body.effectiveFrom) data.effectiveFrom = body.effectiveFrom;
-    if (body.effectiveTo !== undefined) data.effectiveTo = body.effectiveTo;
-    const finalFrom = body.effectiveFrom ?? current.effectiveFrom;
-    const finalTo = body.effectiveTo !== undefined ? body.effectiveTo : current.effectiveTo;
-    if (finalTo && finalTo < finalFrom) throw new HttpError(400, "Effective to cannot be before effective from.");
+    // Calendar days (see the company-unit edit): a date naming the day already stored is no change, so saving the form unchanged keeps
+    // the stored value - an override stamped 8 PM Central on Dec 6 stays Dec 6 and is never saved back as Dec 7.
+    if (body.effectiveFrom && dayOf(body.effectiveFrom) !== dayOf(current.effectiveFrom)) data.effectiveFrom = body.effectiveFrom;
+    if (body.effectiveTo !== undefined && (body.effectiveTo ? dayOf(body.effectiveTo) : null) !== (current.effectiveTo ? dayOf(current.effectiveTo) : null)) data.effectiveTo = body.effectiveTo;
+    const finalFrom = (data.effectiveFrom as Date | undefined) ?? current.effectiveFrom;
+    const finalTo = "effectiveTo" in data ? (data.effectiveTo as Date | null) : current.effectiveTo;
+    if (finalTo && dayOf(finalTo) < dayOf(finalFrom)) throw new HttpError(400, "Effective to cannot be before effective from.");
     const next = await tx.necaOverride.update({ where: { id }, data });
     const before = overrideLine(current);
     const after = overrideLine(next);
-    const dates = (o: { effectiveFrom: Date; effectiveTo: Date | null }) => `${shortDate(o.effectiveFrom)} to ${shortDate(o.effectiveTo)}`;
+    const dates = (o: { effectiveFrom: Date; effectiveTo: Date | null }) => `${dayOf(o.effectiveFrom)} to ${o.effectiveTo ? dayOf(o.effectiveTo) : "—"}`;
     if (before !== after || dates(current) !== dates(next)) {
       await writeHistory([{ entityType: "NecaUnit", entityId: current.necaUnitId, field: "override", oldValue: `${before} (${dates(current)})`, newValue: `${after} (${dates(next)})` }], by, tx);
     }

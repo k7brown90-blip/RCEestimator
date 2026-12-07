@@ -21,9 +21,18 @@ export function describeNecaChange(row: Pick<NecaHistoryRow, "entityType" | "fie
   const { entityType, field, oldValue, newValue, subject } = row;
   const on = subject ? `${subject}: ` : "";
   if (entityType === "CompanyUnit" && field === "unit") {
-    if (oldValue === null) return `Added the company unit "${newValue ?? ""}"`;
-    if (newValue === null) return `Removed the company unit "${oldValue}"`;
-    return `Company unit: ${oldValue} → ${newValue}`;
+    if (oldValue === null) return `Added the RCE labor unit "${newValue ?? ""}"`;
+    if (newValue === null) return `Removed the RCE labor unit "${oldValue}"`;
+    return `RCE labor unit: ${oldValue} → ${newValue}`;
+  }
+  if (entityType === "RceLaborAssembly") {
+    const name = subject ? `"${subject}"` : "";
+    if (field === "assembly") return `Created the RCE Labor Assembly "${newValue ?? ""}"`;
+    if (field === "name") return `Renamed the RCE Labor Assembly: ${show(oldValue)} → ${show(newValue)}`;
+    if (field === "notes") return `${on}Notes: ${show(oldValue)} → ${show(newValue)}`;
+    if (field === "lines") return oldValue === null ? `${on}Attached units: ${show(newValue)}` : `${on}Attached units changed: ${show(oldValue)} → ${show(newValue)}`;
+    if (field === "placement") return `${on}Listed under: ${show(oldValue)} → ${show(newValue)}`;
+    if (field === "voided") return `Voided the RCE Labor Assembly ${name || `"${oldValue ?? ""}"`} — ${show(newValue)}`;
   }
   if (field === "edition") {
     if (oldValue === null) return `Edition ${newValue ?? ""}`;

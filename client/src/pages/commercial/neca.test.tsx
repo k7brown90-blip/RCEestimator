@@ -2,7 +2,7 @@
  * Commercial estimating, M2 (build plan 2026-11-29 section 10): the NECA screens. The editions list with "Import edition" and the
  * lifecycle buttons greyed WITH their reasons, import progress and its 2-second check, the staging report (counts, lists, repeated keys
  * with Confirm / Rename), Review (tree, rows, "Correct this row", the printed page), search (Divisions 26 and 27 first, "All divisions"),
- * overrides and company units. Every name and number below is invented.
+ * overrides and RCE labor units. Every name and number below is invented.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
@@ -36,7 +36,7 @@ const edition = (over: Partial<NecaEditionView> = {}): NecaEditionView => ({
 });
 
 const unit = (over: Partial<NecaUnitView> = {}): NecaUnitView => ({
-  id: "u1", editionId: "e1", sectionId: "s1", headingId: "h1", stableKey: "26 05 33|sprocket tube|3/4-inch", rowLabel: "3/4-inch",
+  id: "u1", editionId: "e1", sectionId: "s1", headingId: "h1", headingTitle: "Sprocket Tube", stableKey: "26 05 33|sprocket tube|3/4-inch", rowLabel: "3/4-inch",
   fullDescription: "26 05 33 › Sprocket Tube › 3/4-inch", unitBasis: "C", divisor: 100, rawNormal: "1.25", rawDifficult: "1.50", rawVeryDifficult: "1.75",
   perUnitNormal: "0.0125", perUnitDifficult: "0.015", perUnitVeryDifficult: "0.0175", page: 12, printedPage: 11, sortOrder: 1, sectionCode: "26 05 33", sectionTitle: "Sprocket Raceways", division: 26, notes: null, revised: false,
   repeatOriginalKey: null, repeatConfirmed: null, repeatConfirmedBy: null, overrides: [], ...over,
@@ -69,6 +69,7 @@ function quietNecaPage(editions: NecaEditionView[] = [], units: CompanyUnitView[
   vi.spyOn(commercialApi, "storageStatus").mockResolvedValue({ ready: true });
   vi.spyOn(necaApi, "editions").mockResolvedValue(editions);
   vi.spyOn(necaApi, "companyUnits").mockResolvedValue(units);
+  vi.spyOn(necaApi, "assemblies").mockResolvedValue([]);
   vi.spyOn(necaApi, "companyHistory").mockResolvedValue([]);
 }
 
@@ -510,28 +511,28 @@ describe("Search", () => {
   });
 });
 
-describe("Company units", () => {
-  it("'Add company unit' needs a source note, then saves; each unit is labelled 'Company unit' with Edit and Remove", async () => {
+describe("RCE labor units (own hours)", () => {
+  it("'Add RCE labor unit' needs a source note, then saves; each unit is labelled 'RCE labor unit' with Edit and Remove", async () => {
     mockSession();
     quietNecaPage([], [companyUnit()]);
     const create = vi.spyOn(necaApi, "createCompanyUnit").mockResolvedValue(companyUnit({ id: "c2", description: "Another run" }));
     renderWithProviders(<NecaPage />, { route: "/commercial/neca" });
     const existing = await screen.findByTestId("company-unit");
-    expect(existing).toHaveTextContent("Company unit");
+    expect(existing).toHaveTextContent("RCE labor unit");
     expect(existing).toHaveTextContent("Odd widget run");
     expect(existing).toHaveTextContent("Source: Shop log, 2026");
     expect(within(existing).getByRole("button", { name: "Edit Odd widget run" })).toBeInTheDocument();
     expect(within(existing).getByRole("button", { name: "Remove Odd widget run" })).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Add company unit" }));
-    const form = await screen.findByRole("form", { name: "Add company unit" });
+    fireEvent.click(screen.getByRole("button", { name: "Add RCE labor unit" }));
+    const form = await screen.findByRole("form", { name: "Add RCE labor unit" });
     fireEvent.change(within(form).getByLabelText("Description"), { target: { value: "Another run" } });
     fireEvent.change(within(form).getByLabelText("Normal"), { target: { value: "2.00" } });
-    fireEvent.click(within(form).getByRole("button", { name: "Save company unit" }));
+    fireEvent.click(within(form).getByRole("button", { name: "Save RCE labor unit" }));
     expect(await within(form).findByText(/The source note is required/)).toBeInTheDocument();
     expect(create).not.toHaveBeenCalled();
     fireEvent.change(within(form).getByLabelText("Source note"), { target: { value: "Crew log, 2026" } });
-    fireEvent.click(within(form).getByRole("button", { name: "Save company unit" }));
+    fireEvent.click(within(form).getByRole("button", { name: "Save RCE labor unit" }));
     await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
     expect(create.mock.calls[0][0]).toMatchObject({ description: "Another run", unitBasis: "E", rawNormal: "2.00", rawDifficult: null, rawVeryDifficult: null, sourceNote: "Crew log, 2026" });
   });
@@ -544,10 +545,10 @@ describe("Company units", () => {
     vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
     renderWithProviders(<NecaPage />, { route: "/commercial/neca" });
     fireEvent.click(await screen.findByRole("button", { name: "Edit Odd widget run" }));
-    const form = await screen.findByRole("form", { name: "Edit company unit" });
+    const form = await screen.findByRole("form", { name: "Edit RCE labor unit" });
     expect(within(form).getByLabelText("Source note")).toHaveValue("Shop log, 2026");
     fireEvent.change(within(form).getByLabelText("Normal"), { target: { value: "1.10" } });
-    fireEvent.click(within(form).getByRole("button", { name: "Save company unit" }));
+    fireEvent.click(within(form).getByRole("button", { name: "Save RCE labor unit" }));
     await waitFor(() => expect(update).toHaveBeenCalledWith("c1", expect.objectContaining({ rawNormal: "1.10", sourceNote: "Shop log, 2026" })));
     fireEvent.click(await screen.findByRole("button", { name: "Remove Odd widget run" }));
     expect(remove).not.toHaveBeenCalled();
@@ -565,8 +566,8 @@ describe("History wording", () => {
     expect(row("status", "staged", "active", { entityType: "NecaEdition" })).toBe("Edition status: staged → active");
     expect(row("override", null, "Normal 1.10 — why")).toBe("Added an override — Normal 1.10 — why");
     expect(row("override", "Normal 1.10 — why", null)).toBe("Removed an override — Normal 1.10 — why");
-    expect(row("unit", null, "Odd widget run", { entityType: "CompanyUnit" })).toBe('Added the company unit "Odd widget run"');
-    expect(row("unit", "Odd widget run", null, { entityType: "CompanyUnit" })).toBe('Removed the company unit "Odd widget run"');
+    expect(row("unit", null, "Odd widget run", { entityType: "CompanyUnit" })).toBe('Added the RCE labor unit "Odd widget run"');
+    expect(row("unit", "Odd widget run", null, { entityType: "CompanyUnit" })).toBe('Removed the RCE labor unit "Odd widget run"');
     expect(row("rows", null, "100 rows in 3 sections read from 40 pages", { entityType: "NecaEdition" })).toBe("Import finished: 100 rows in 3 sections read from 40 pages");
   });
 });

@@ -47,6 +47,7 @@ export async function aiAdminToken(app: Express): Promise<string> {
 export const bearer = (token: string) => ({ Authorization: `Bearer ${token}` });
 
 export async function cleanCommercial(): Promise<void> {
+  await prisma.rceLaborAssembly.deleteMany(); // its lines go with it; it must go before the NECA rows it points at
   await prisma.necaOverride.deleteMany();
   await prisma.necaEdition.deleteMany(); // its sections, headings and rows go with it
   await prisma.companyLaborUnit.deleteMany();

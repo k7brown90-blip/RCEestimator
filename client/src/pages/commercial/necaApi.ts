@@ -4,6 +4,7 @@
  */
 import { apiBase, authHeaders, request } from "../../lib/api";
 import type { ComJobStateName } from "../../../../shared/commercial/constants";
+import type { HoursColumn, HoursTriple } from "../../../../shared/commercial/assemblyHours";
 import type { NecaEditionStatusName, NecaUnitBasis } from "../../../../shared/commercial/neca";
 
 export interface NecaJobView {
@@ -63,6 +64,8 @@ export interface NecaUnitView {
   editionId: string;
   sectionId: string;
   headingId: string | null;
+  /** The heading this row is under (null where the server did not look it up, or the row has none). */
+  headingTitle: string | null;
   stableKey: string;
   rowLabel: string;
   fullDescription: string;
@@ -183,6 +186,58 @@ export interface NecaHistoryRow {
   subject: string | null;
 }
 
+export interface AssemblyLineView {
+  id: string;
+  stableKey: string;
+  /** The NECA row the hours come from (newest active edition); the row it was attached from when that edition has none (then `missing`). */
+  necaUnit: NecaUnitView;
+  /** In single units of the row's basis, as typed. */
+  quantity: string;
+  missing: boolean;
+  overridden: boolean;
+  /** Hours for ONE unit of the row's basis. */
+  perUnit: HoursTriple;
+  /** perUnit x quantity. */
+  lineHours: HoursTriple;
+  blankColumns: HoursColumn[];
+}
+
+export interface AssemblyView {
+  id: string;
+  name: string;
+  notes: string | null;
+  placement: { sectionId: string; headingId: string | null; sectionCode: string; sectionTitle: string; division: number | null; headingTitle: string | null };
+  lines: AssemblyLineView[];
+  totals: HoursTriple & {
+    complete: boolean;
+    lacking: Array<{ column: HoursColumn; lineId: string; description: string }>;
+    missingLines: number;
+    /** Those lines, named. While any exists every column total is null. */
+    missing: Array<{ lineId: string; description: string }>;
+  };
+  voided: boolean;
+  voidedAt: string | null;
+  voidedBy: string | null;
+  voidReason: string | null;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** A search hit that is an assembly: shown just before the NECA row `beforeUnitId` (null: after the NECA rows). */
+export interface SearchAssembly extends AssemblyView {
+  beforeUnitId: string | null;
+}
+
+export interface AssemblyInput {
+  name?: string;
+  notes?: string | null;
+  /** Where it is listed: the heading (and its section) of one of the attached units. */
+  headingId?: string | null;
+  sectionId?: string;
+  lines?: Array<{ necaUnitId: string; quantity: string }>;
+}
+
 export interface NecaSearchResult {
   editionId: string | null;
   editionCode: string | null;
@@ -190,6 +245,9 @@ export interface NecaSearchResult {
   units: NecaUnitView[];
   total: number;
   truncated: boolean;
+  /** RCE Labor Assemblies that match (each with the row it goes before), and RCE labor units whose description matches. */
+  assemblies?: SearchAssembly[];
+  rceUnits?: CompanyUnitView[];
 }
 
 /** What "Correct this row" sends. Per-unit hours are never sent: the server works them out. */
@@ -269,6 +327,12 @@ export const necaApi = {
   createCompanyUnit: (input: CompanyUnitInput) => request<CompanyUnitView>(`${base}/company-units`, json(input)),
   updateCompanyUnit: (id: string, input: Partial<CompanyUnitInput>) => request<CompanyUnitView>(`${base}/company-units/${id}`, { method: "PATCH", body: JSON.stringify(input) }),
   removeCompanyUnit: (id: string) => request<void>(`${base}/company-units/${id}`, { method: "DELETE" }),
+
+  assemblies: (voided = false) => request<AssemblyView[]>(`${base}/rce-assemblies${voided ? "?voided=1" : ""}`),
+  assembly: (id: string) => request<AssemblyView>(`${base}/rce-assemblies/${id}`),
+  createAssembly: (input: AssemblyInput) => request<AssemblyView>(`${base}/rce-assemblies`, json(input)),
+  updateAssembly: (id: string, input: AssemblyInput) => request<AssemblyView>(`${base}/rce-assemblies/${id}`, { method: "PATCH", body: JSON.stringify(input) }),
+  voidAssembly: (id: string, reason: string) => request<AssemblyView>(`${base}/rce-assemblies/${id}/void`, json({ reason })),
 
   addOverride: (unitId: string, input: OverrideInput) => request<OverrideView>(`${base}/units/${unitId}/overrides`, json(input)),
   updateOverride: (id: string, input: Partial<OverrideInput>) => request<OverrideView>(`${base}/overrides/${id}`, { method: "PATCH", body: JSON.stringify(input) }),

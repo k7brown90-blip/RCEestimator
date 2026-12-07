@@ -1,10 +1,12 @@
 import { useState } from "react";
 import type { FormEvent } from "react";
+import { dayOf } from "../../../../shared/calendarDay";
 import type { OverrideInput, OverrideView } from "./necaApi";
 import { HoursFields } from "./HoursFields";
 import { hoursToSend, type HoursDraft } from "./hoursDraft";
 
-const dateOf = (iso: string | null) => (iso ? iso.slice(0, 10) : "");
+/** The calendar day the stored date means (the same `dayOf` the server reads it by) - never the UTC date of an evening timestamp. */
+const dateOf = (iso: string | null) => (iso ? dayOf(iso) : "");
 
 /**
  * The one override form: "Add override" on a NECA row and "Edit" on an override both open it. A reason is required. The NECA row's own

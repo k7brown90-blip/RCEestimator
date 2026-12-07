@@ -13,6 +13,8 @@ export const editionHistoryKey = (id: string) => [...NECA_KEY, "history", id] as
 /** NOT under NECA_KEY: a save or a confirm invalidates every NECA query, and the 25 MB PDF must not be fetched again (nor the viewer lose its place) because of it. */
 export const sourceKey = (id: string) => ["commercial-neca-source", id] as const;
 export const COMPANY_UNITS_KEY = [...NECA_KEY, "company-units"] as const;
+export const ASSEMBLIES_KEY = [...NECA_KEY, "assemblies"] as const;
+export const ASSEMBLIES_VOIDED_KEY = [...NECA_KEY, "assemblies-voided"] as const;
 export const COMPANY_HISTORY_KEY = [...NECA_KEY, "company-history"] as const;
 
 /** An edition whose import is still moving (queued or running). */
