@@ -278,7 +278,20 @@ describe("the RCE Labor Assembly form", () => {
     expect(within(browse).getByText(/Browse SYN_1 by section/)).toBeInTheDocument();
     expect(within(browse).getByLabelText("Find a section")).toBeInTheDocument();
 
+    // "Back to all sections" is greyed with its reason until a section is opened or the list is filtered; then it puts the full list back.
+    const back = within(browse).getByRole("button", { name: "Back to all sections" });
+    expect(back).toBeDisabled();
+    expect(within(browse).getByText("Showing all sections.")).toBeInTheDocument();
     fireEvent.click(await within(browse).findByRole("button", { name: /26 05 33 Sprocket Raceways/ }));
+    expect(within(browse).getByRole("button", { name: "Sprocket Tube" })).toBeInTheDocument();
+    expect(back).toBeEnabled();
+    fireEvent.click(back);
+    expect(within(browse).queryByRole("button", { name: "Sprocket Tube" })).not.toBeInTheDocument();
+    fireEvent.change(within(browse).getByLabelText("Find a section"), { target: { value: "zzz" } });
+    expect(within(browse).getByText("No section matches.")).toBeInTheDocument();
+    fireEvent.click(back);
+    expect(within(browse).getByLabelText("Find a section")).toHaveValue("");
+    fireEvent.click(within(browse).getByRole("button", { name: /26 05 33 Sprocket Raceways/ }));
     await waitFor(() => expect(necaApi.units).toHaveBeenCalledWith("e1", { sectionId: "s1" }));
     fireEvent.click(await within(browse).findByRole("button", { name: /^1\/2-inch/ }));
     expect(await within(browse).findByText("The printed page — Printed page 11")).toBeInTheDocument();

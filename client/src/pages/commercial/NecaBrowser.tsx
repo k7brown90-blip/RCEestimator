@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { unitBasisWords } from "../../../../shared/commercial/neca";
+import { ActionButton } from "./ActionButton";
 import { necaApi, type NecaHeadingView, type NecaSection, type NecaUnitView } from "./necaApi";
 import { sourceKey, treeKey, unitsKey } from "./necaKeys";
 import { pageLabel, pdfPageForPrinted } from "./necaPages";
@@ -187,19 +188,30 @@ function SectionTree({ sections, headings, loading, error, scope, onPick }: {
 }) {
   const [filter, setFilter] = useState("");
   const [open, setOpen] = useState<string | null>(null);
+  const list = useRef<HTMLUListElement>(null);
   const shown = useMemo(() => {
     const f = filter.trim().toLowerCase();
     return f ? sections.filter((s) => `${s.masterFormat} ${s.title}`.toLowerCase().includes(f)) : sections;
   }, [sections, filter]);
+  // Kyle, 2026-12-07: "I don't see a way to revert back and search all sections." Closes the open section, clears "Find a section" and puts
+  // the list back at the top. The rows already shown stay until another section or heading is picked.
+  const backToAll = () => {
+    setOpen(null);
+    setFilter("");
+    if (list.current) list.current.scrollTop = 0;
+  };
   return (
     <div>
-      <h3 className="font-semibold">Sections and headings</h3>
+      <div className="flex flex-wrap items-end justify-between gap-2">
+        <h3 className="font-semibold">Sections and headings</h3>
+        <ActionButton onClick={backToAll} reason={open === null && filter.trim() === "" ? "Showing all sections." : null}>Back to all sections</ActionButton>
+      </div>
       <label className="mt-1 block text-sm font-medium">Find a section
         <input className="field mt-1" value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="a code or a word in the title" />
       </label>
       {loading && <p className="text-sm text-rce-muted">Loading…</p>}
       {error && <p className="text-sm text-red-600" role="alert">{error.message}</p>}
-      <ul className="mt-1 max-h-72 divide-y divide-rce-border overflow-y-auto rounded-md border border-rce-border text-sm" data-testid="section-tree">
+      <ul ref={list} className="mt-1 max-h-72 divide-y divide-rce-border overflow-y-auto rounded-md border border-rce-border text-sm" data-testid="section-tree">
         {shown.map((s) => (
           <li key={s.id}>
             <button
