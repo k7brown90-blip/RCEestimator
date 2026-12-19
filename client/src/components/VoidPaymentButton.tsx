@@ -12,15 +12,22 @@
  *
  * Greyed WITH the reason, never hidden (CLAUDE.md click-through rule 5): a Stripe row says a
  * card payment is refunded in Stripe; an already-voided row shows the void note instead.
+ *
+ * A WRITE-OFF ROW (Grok team request, 2026-12-13) is reversed by THIS SAME button - one tool for one
+ * task - worded "Reverse…" and asking "why is this write-off being reversed". It needs the same
+ * `write_off_balances` power that wrote it off, so a login without it sees the button greyed with the
+ * reason. A reversed write-off is struck through like a voided row, noted "Reversed <date> — <reason>".
  */
 
 import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "../lib/api";
 import { money } from "../lib/utils";
+import { useCan } from "../lib/session";
+import { WRITE_OFF_METHOD } from "../../../shared/writeOff";
 
-/** The query keys every money surface reads — all of them refetch after a void. */
-const MONEY_QUERY_KEYS: string[][] = [
+/** The query keys every money surface reads — all of them refetch after a void, a reversal or a write-off. */
+export const MONEY_QUERY_KEYS: string[][] = [
   ["paymentInfo"], ["payments"], ["invoices"], ["financials"], ["jobs"], ["schedule"],
   ["jobProfitability"], ["warrantyReceivables"], ["account-summary"], ["accounts"],
 ];
@@ -34,6 +41,8 @@ export function VoidPaymentButton({
 }) {
   const queryClient = useQueryClient();
   const [reopened, setReopened] = useState(0);
+  // Reversing a write-off needs the power that wrote it off; any other row is as it always was. (A hook: above the early return.)
+  const power = useCan("write_off_balances");
   const voidIt = useMutation({
     mutationFn: (reason: string) => api.voidPayment(payment.id, reason),
     onSuccess: (r) => {
@@ -52,8 +61,18 @@ export function VoidPaymentButton({
       : null;
   }
   const isCard = payment.method === "stripe";
+  const isWriteOff = payment.method === WRITE_OFF_METHOD;
+  const lacksPower = isWriteOff && !power.allowed;
 
   const ask = () => {
+    if (isWriteOff) {
+      const why = window.prompt(`Why is this $${payment.amount.toFixed(2)} write-off being reversed? (required — it stays on the record)`);
+      if (why == null) return;
+      if (!why.trim()) { window.alert("A reason is required to reverse a write-off."); return; }
+      if (!window.confirm(`Reverse the $${payment.amount.toFixed(2)} write-off? The balance comes back, nothing is sent to the customer, and reminders stay off until you email the invoice yourself.\n\nReason: ${why.trim()}`)) return;
+      voidIt.mutate(why.trim());
+      return;
+    }
     const reason = window.prompt(`Why is this $${payment.amount.toFixed(2)} ${payment.method} payment being voided? (required — it stays on the record)`);
     if (reason == null) return;
     if (!reason.trim()) { window.alert("A reason is required to void a payment."); return; }
@@ -66,27 +85,33 @@ export function VoidPaymentButton({
       <button
         type="button"
         className="btn btn-secondary px-2 py-0.5 text-xs min-h-0"
-        disabled={isCard || voidIt.isPending}
+        disabled={isCard || lacksPower || voidIt.isPending}
         title={
           isCard
             ? "A card payment is refunded in Stripe, not voided here — issue the refund from the Stripe Dashboard and it is recorded on this row automatically."
-            : "Void this payment with a reason — it stays on the record, struck through, and counts in no balance."
+            : lacksPower
+              ? power.reason ?? undefined
+              : isWriteOff
+                ? "Reverse this write-off with a reason — the balance comes back, nothing is sent to the customer, and the row stays on the record, struck through."
+                : "Void this payment with a reason — it stays on the record, struck through, and counts in no balance."
         }
         onClick={ask}
       >
-        {voidIt.isPending ? "Voiding…" : "Void…"}
+        {voidIt.isPending ? (isWriteOff ? "Reversing…" : "Voiding…") : isWriteOff ? "Reverse…" : "Void…"}
       </button>
+      {/* Greyed with its reason where it can be READ, not only in a tooltip (CLAUDE.md click-through rule 5). */}
+      {lacksPower && <span className="text-xs text-rce-muted">{power.reason}</span>}
       {voidIt.isError && <span className="text-xs text-red-700">{(voidIt.error as Error).message}</span>}
     </span>
   );
 }
 
-/** "Voided <date> — <reason>", shown beside a struck-through row. */
-export function VoidedPaymentNote({ voidedAt, voidReason }: { voidedAt?: string | null; voidReason?: string | null }) {
+/** "Voided <date> — <reason>", shown beside a struck-through row; a reversed write-off reads "Reversed <date> — <reason>". */
+export function VoidedPaymentNote({ voidedAt, voidReason, writeOff = false }: { voidedAt?: string | null; voidReason?: string | null; writeOff?: boolean }) {
   if (!voidedAt) return null;
   return (
     <span className="text-xs font-medium text-red-700">
-      Voided {new Date(voidedAt).toLocaleDateString()}{voidReason ? ` — ${voidReason}` : ""}
+      {writeOff ? "Reversed" : "Voided"} {new Date(voidedAt).toLocaleDateString()}{voidReason ? ` — ${voidReason}` : ""}
     </span>
   );
 }

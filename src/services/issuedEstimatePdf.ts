@@ -39,6 +39,7 @@ import { quotedRangeText, type QuoteRange } from "../../shared/quoteMoney";
 import { financedBalanceLabel } from "../../shared/financingDisplay";
 import { discountFor, discountLabel, programmeFor } from "./discounts";
 import type { WarrantyClaim } from "./stripePayments";
+import { ADJUSTMENT_LABEL, adjustmentText } from "./writeOffDisplay";
 import { warrantyCompanyLine, warrantyNoticeText, warrantyRowLabel } from "./warrantyNotice";
 import {
   drawFinancingOptions,
@@ -160,7 +161,10 @@ export interface PdfEstimate {
     number: string;
     documents: Array<{ number: string; title: string; kind: "invoice" | "change_order"; billedTotal: number; signedAt: Date | null }>;
     billedTotal: number;
+    /** MONEY paid only (services/writeOffDisplay.ts); a write-off is the neutral "Adjustment" line (2026-12-13). */
     totalPaid: number;
+    /** A balance written off (2026-12-13): one neutral "Adjustment" line so total - paid = balance still adds up. */
+    writtenOff?: number;
     /** What is owed — includes the financing fee below when one is applied (2026-10-09). */
     balance: number;
     /**
@@ -753,11 +757,17 @@ export async function renderEstimatePdf(
     }
     // The balance prints whenever there is a payment OR a fee — with a fee on and nothing paid,
     // the figure owed is still not the invoice total, and the document must say what it is.
-    if (estimate.invoice.totalPaid > 0 || fee) {
+    const writtenOff = estimate.invoice.writtenOff ?? 0;
+    if (estimate.invoice.totalPaid > 0 || fee || writtenOff > 0.009) {
       if (estimate.invoice.totalPaid > 0) {
         const yPaid = doc.y;
         doc.text("Paid to date", 50, yPaid, { width: 380 });
         doc.text(money(estimate.invoice.totalPaid), 430, yPaid, { width: 120, align: "right" });
+      }
+      if (writtenOff > 0.009) {
+        const yAdj = doc.y;
+        doc.text(ADJUSTMENT_LABEL, 50, yAdj, { width: 380 });
+        doc.text(adjustmentText(writtenOff), 430, yAdj, { width: 120, align: "right" });
       }
       const yBal = doc.y;
       doc.text((audience === "customer" ? financedBalanceLabel(fee) : null) ?? "Balance due", 50, yBal, { width: 380 });

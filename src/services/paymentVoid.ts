@@ -42,6 +42,13 @@
  * cut from the basis and raises the profit (corrected 2026-10-09; the earlier "a void changes
  * nothing there" was stale). Auditing a void's effects must include the commission.
  *
+ * A WRITE-OFF IS REVERSED BY THIS SAME VOID (Grok team request, 2026-12-13, services/writeOff.ts): the row is a
+ * Payment of method "write_off", so the balance comes back exactly as for any voided row - and nothing is sent
+ * to the customer (this file imports no email, text or hub-event code). The route requires the
+ * `write_off_balances` power for such a row (routes/financials.ts). Reversing also sets the ROOT invoice's
+ * paymentRemindersSent to the reminder sweep's maximum, so reminders do not restart on their own; a person
+ * emailing the invoice from the "Email the customer" panel is the deliberate act that chases it again.
+ *
  * A BANK DEPOSIT ALREADY CONFIRMED AGAINST THE ROW (review finding, 2026-10-09): a BankLine
  * classified already_counted / matchedKind "payment" pointing at this payment would otherwise
  * keep saying "already counted as collected" about money that no longer counts anywhere. The
@@ -53,6 +60,9 @@
 
 import type { PrismaClient } from "@prisma/client";
 import { logSystemEvent } from "./systemEvents";
+import { invoiceRootId } from "./invoiceGroup";
+import { quietReminders } from "./reminderQuiet";
+import { WRITE_OFF_METHOD } from "../../shared/writeOff";
 
 /** The `where` fragment every money reader adds. A voided row is not money. */
 export const NOT_VOID = { voidedAt: null } as const;
@@ -115,9 +125,12 @@ export async function voidPayment(
     ? await prisma.issuedEstimate.findUnique({ where: { id: payment.estimateId }, select: { id: true, number: true } })
     : null;
   const now = new Date();
-  const label = `$${payment.amount.toFixed(2)} ${payment.method}${payment.checkNumber ? ` #${payment.checkNumber}` : ""}` +
+  const isWriteOff = payment.method === WRITE_OFF_METHOD;
+  // A write-off lives on the ROOT invoice (writeOff.ts); money history left on a change order resolves to its root.
+  const rootId = isWriteOff && est ? await invoiceRootId(prisma, est.id) : null;
+  const label = `$${payment.amount.toFixed(2)} ${isWriteOff ? "write-off" : payment.method}${payment.checkNumber ? ` #${payment.checkNumber}` : ""}` +
     `${payment.payer === "warranty" ? " (warranty company)" : ""}${payment.kind !== "other" ? ` ${payment.kind}` : ""}` +
-    `${payment.paidAt ? ` received ${payment.paidAt.toISOString().slice(0, 10)}` : ""}`;
+    `${payment.paidAt ? ` ${isWriteOff ? "written off" : "received"} ${payment.paidAt.toISOString().slice(0, 10)}` : ""}`;
 
   const { row, bankLinesReopened } = await prisma.$transaction(async (tx) => {
     // CONDITIONAL WRITE (review finding, 2026-10-09): the already-void check above ran outside
@@ -146,13 +159,16 @@ export async function voidPayment(
         classifiedAt: now,
       },
     });
+    // Reversing a write-off puts the invoice's reminders back to "quiet" - the same maximum the write-off set - so they
+    // cannot restart unless a person deliberately emails the customer (services/writeOff.ts quietReminders).
+    if (rootId) await quietReminders(tx, rootId);
     if (est) {
       await tx.issuedEstimateEvent.create({
         data: {
           estimateId: est.id,
-          type: "payment_voided",
+          type: isWriteOff ? "write_off_reversed" : "payment_voided",
           actor,
-          detail: `Payment voided — ${label}: ${why}${reopened.count > 0 ? ` (${reopened.count} bank deposit line${reopened.count > 1 ? "s" : ""} sent back to the bank review queue)` : ""}`,
+          detail: `${isWriteOff ? "Write-off reversed" : "Payment voided"} — ${label}: ${why}${reopened.count > 0 ? ` (${reopened.count} bank deposit line${reopened.count > 1 ? "s" : ""} sent back to the bank review queue)` : ""}`,
         },
       });
     }
@@ -163,7 +179,7 @@ export async function voidPayment(
   // THE 3% GOES WITH THE DEPOSIT (Kyle, 2026-11-28): if this void took the deposit out from under a
   // "with deposit" financing that Synchrony has not paid yet, the discount it earned is taken off the
   // fee record. After the commit, never throwing into the void (financingFee.ts says why).
-  if (est && payment.payer !== "warranty" && payment.method !== "synchrony") {
+  if (est && payment.payer !== "warranty" && payment.method !== "synchrony" && !isWriteOff) {
     const { reconcileDepositDiscount } = await import("./financingFee");
     await reconcileDepositDiscount(prisma, est.id);
   }
@@ -171,7 +187,7 @@ export async function voidPayment(
   logSystemEvent(
     "warn",
     "financials",
-    `Payment voided — ${label}${est ? ` on ${est.number}` : " (not against an invoice)"}: ${why}${bankLinesReopened > 0 ? ` — ${bankLinesReopened} bank deposit line(s) reopened for review` : ""}`,
+    `${isWriteOff ? "Write-off reversed" : "Payment voided"} — ${label}${est ? ` on ${est.number}` : " (not against an invoice)"}: ${why}${bankLinesReopened > 0 ? ` — ${bankLinesReopened} bank deposit line(s) reopened for review` : ""}`,
     { paymentId: payment.id, estimateId: est?.id ?? null, amount: payment.amount, method: payment.method, actor, bankLinesReopened },
   );
 

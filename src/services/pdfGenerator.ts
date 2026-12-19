@@ -18,6 +18,7 @@ import {
 import { findingCitations } from "./findingLedger";
 import { CONTRACT_PAYMENT_TERMS } from "./paymentTerms";
 import { PAYMENT_KIND_LABEL, PAYMENT_METHOD_LABEL } from "./paymentLabels";
+import { ADJUSTMENT_LABEL, adjustmentText, isPaymentRow, moneyPaidOf } from "./writeOffDisplay";
 import { listCompletionLines } from "./jobCompletion";
 import { signedRootForJob } from "./invoiceGroup";
 import { paymentSummary } from "./stripePayments";
@@ -2088,8 +2089,11 @@ export async function generateCompletionReport(visitId: string): Promise<{ pdf: 
   addHeader(doc, "Job Completion Report", profile);
 
   // ── PAID IN FULL, first (when it is) ──
+  // An invoice closed by a write-off (2026-12-13, services/writeOffDisplay.ts) is NOT "paid in full": the box shows the
+  // $0.00 balance instead, "Paid to date" counts money only, and one neutral "Adjustment" line keeps the arithmetic adding up.
   if (summary?.paidInFull) {
-    const counted = summary.payments.filter((p) => p.status === "paid" && !p.voidedAt);
+    const closedByWriteOff = summary.closedByWriteOff;
+    const counted = summary.payments.filter((p) => p.status === "paid" && !p.voidedAt && isPaymentRow(p));
     const lastPaid = counted
       .map((p) => p.paidAt)
       .filter((d): d is Date => Boolean(d))
@@ -2097,9 +2101,10 @@ export async function generateCompletionReport(visitId: string): Promise<{ pdf: 
     const rows: string[] = [
       `Invoice ${summary.number}`,
       `Invoice total: ${money(summary.billedTotal)}`,
-      `Paid to date: ${money(summary.totalPaid)}`,
+      `Paid to date: ${money(moneyPaidOf(summary))}`,
+      ...(summary.writtenOff > 0.009 ? [`${ADJUSTMENT_LABEL}: ${adjustmentText(summary.writtenOff)}`] : []),
       `Balance: ${money(0)}`,
-      ...(lastPaid ? [`Paid in full on ${dateLong(lastPaid)}`] : []),
+      ...(lastPaid && !closedByWriteOff ? [`Paid in full on ${dateLong(lastPaid)}`] : []),
     ];
     const body = rows.join("\n");
     const top = doc.y;
@@ -2107,7 +2112,7 @@ export async function generateCompletionReport(visitId: string): Promise<{ pdf: 
     const textH = doc.heightOfString(body, { width: width - 16 });
     const boxH = textH + 16 + 20;
     doc.rect(margin, top, width, boxH).lineWidth(1.5).stroke(BRAND.copper);
-    doc.fillColor(BRAND.cedar).fontSize(14).text("PAID IN FULL", margin + 8, top + 8, { width: width - 16 });
+    doc.fillColor(BRAND.cedar).fontSize(14).text(closedByWriteOff ? "BALANCE $0.00" : "PAID IN FULL", margin + 8, top + 8, { width: width - 16 });
     doc.fillColor(BRAND.text).fontSize(10).text(body, margin + 8, top + 28, { width: width - 16 });
     doc.y = top + boxH + 8;
     doc.x = margin;
@@ -2180,7 +2185,8 @@ export async function generateCompletionReport(visitId: string): Promise<{ pdf: 
   }
 
   // ── Payments received ──
-  const counted = summary?.payments.filter((p) => p.status === "paid" && !p.voidedAt) ?? [];
+  // MONEY only: a write-off row never appears in a payments-received list (2026-12-13).
+  const counted = summary?.payments.filter((p) => p.status === "paid" && !p.voidedAt && isPaymentRow(p)) ?? [];
   if (counted.length > 0) {
     if (doc.y > doc.page.height - 140) doc.addPage();
     doc.fillColor(BRAND.cedar).fontSize(12).text("Payments received", { underline: true });

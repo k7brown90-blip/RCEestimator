@@ -10,8 +10,9 @@
  *
  * The rule, in one place, in the shape every reader needs:
  *   - status "paid";
- *   - method != "discount" (the retired 3% non-card programme's rows close invoices but were
- *     never revenue — the same carve-out routes/financials.ts and /invoices already make);
+ *   - method not in NON_MONEY_METHODS (services/nonMoneyPayments.ts): the retired 3% "discount" rows
+ *     and a "write_off" close invoices but were never revenue — the same carve-out routes/financials.ts
+ *     and /invoices already make;
  *   - EITHER payer: the homeowner's money and the warranty company's money are both money
  *     collected on this account's work (Kyle, 2026-09-10: "money is money");
  *   - the test account never counts;
@@ -28,9 +29,10 @@
 
 import type { PrismaClient } from "@prisma/client";
 import { collectedOf } from "./paymentRefunds";
+import { NON_MONEY_METHODS } from "./nonMoneyPayments";
 
 /** The Prisma `where` fragment every "collected" query starts from. Add a date window or a scope; never loosen this. */
-export const COLLECTED_PAYMENT_WHERE = { status: "paid", method: { not: "discount" }, voidedAt: null } as const;
+export const COLLECTED_PAYMENT_WHERE = { status: "paid", method: { notIn: [...NON_MONEY_METHODS] }, voidedAt: null };
 
 export interface LifetimeCollected {
   /** Every dollar collected on this account's work, either payer. */

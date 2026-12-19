@@ -61,6 +61,7 @@ import { plansFromSnapshot } from "./financingSettings";
 import { CONSENT_TEXT } from "./issuedEstimateService";
 import { parseWarrantyJson } from "./stripePayments";
 import { BALANCE_DUE_TERMS } from "./paymentTerms";
+import { adjustmentRowHtml } from "./writeOffDisplay";
 import { warrantyNoticeText, warrantyRowLabel } from "./warrantyNotice";
 import { acceptedViaPhrase, isOfficeAcceptance } from "../../shared/acceptance";
 
@@ -284,13 +285,18 @@ export interface RenderOpts {
     required?: boolean;
     satisfied: boolean;
     paidInFull: boolean;
+    /** Paid up BECAUSE of a write-off (2026-12-13): the page never says "Paid in full" then. */
+    closedByWriteOff?: boolean;
     payUrl: string;
     /** The whole invoice when signed change orders have joined it (2026-09-20). */
     invoice?: {
       number: string;
       documents: { number: string; title: string; kind: "invoice" | "change_order"; billedTotal: number }[];
       billedTotal: number;
+      /** MONEY paid only (services/writeOffDisplay.ts); a write-off is the neutral "Adjustment" line below. */
       totalPaid: number;
+      /** A balance written off (2026-12-13): printed as one neutral "Adjustment" line so total - paid = balance still adds up. */
+      writtenOff?: number;
       /** What is owed — includes the financing fee below when one is applied (2026-10-09). */
       balance: number;
       /**
@@ -333,7 +339,8 @@ function invoiceSummaryBlock(deposit: RenderOpts["deposit"]): string {
       <tr style="border-top:1px solid #1a5c2e;"><td style="padding:4px 0;font-weight:600;">Invoice total</td><td style="text-align:right;padding:4px 0;font-weight:600;">$${inv.billedTotal.toFixed(2)}</td></tr>
       ${inv.financingFee && (inv.financingFee.depositDiscount ?? 0) > 0 ? `<tr><td style="padding:3px 0;color:#1a5c2e;">Deposit discount (3%)</td><td style="text-align:right;padding:3px 0;color:#1a5c2e;">&minus;$${(inv.financingFee.depositDiscount ?? 0).toFixed(2)}</td></tr>` : ""}
       ${inv.totalPaid > 0 ? `<tr><td style="padding:3px 0;color:#444;">Paid to date</td><td style="text-align:right;padding:3px 0;">$${inv.totalPaid.toFixed(2)}</td></tr>` : ""}
-      ${inv.totalPaid > 0 || inv.financingFee ? `<tr><td style="padding:3px 0;font-weight:600;">${escapeHtml(financedBalanceLabel(inv.financingFee) ?? "Balance")}</td><td style="text-align:right;padding:3px 0;font-weight:600;">$${inv.balance.toFixed(2)}</td></tr>` : ""}
+      ${adjustmentRowHtml(inv.writtenOff, "3px 0", "#444")}
+      ${inv.totalPaid > 0 || inv.financingFee || (inv.writtenOff ?? 0) > 0 ? `<tr><td style="padding:3px 0;font-weight:600;">${escapeHtml(financedBalanceLabel(inv.financingFee) ?? "Balance")}</td><td style="text-align:right;padding:3px 0;font-weight:600;">$${inv.balance.toFixed(2)}</td></tr>` : ""}
     </table>
   </div>`;
 }
@@ -968,6 +975,10 @@ export function renderEstimatePage(
                   <p style="font-size:12px;color:#555;margin:8px 0 0;">Card or bank transfer online, or cash, check, or Zelle — same amount either way. Deposits are non-refundable up to $300 if the job is cancelled.</p>
                 </div>
                 <p style="font-size:13px;color:#555;margin:10px 0 0;">Questions? Call ${BUSINESS_PHONE}.</p>`
+             : opts.deposit?.closedByWriteOff
+             // Closed by a write-off (2026-12-13): never "Paid in full" — the balance is simply $0.00.
+             ? `<p style="font-size:14px;color:#1a5c2e;font-weight:600;margin:10px 0 0;">✓ Thank you — there is no balance due on this invoice.</p>
+                <p style="font-size:13px;color:#555;margin:6px 0 0;">Questions? Call ${BUSINESS_PHONE}.</p>`
              : opts.deposit?.paidInFull
              ? `<p style="font-size:14px;color:#1a5c2e;font-weight:600;margin:10px 0 0;">✓ Paid in full — thank you.</p>
                 <p style="font-size:13px;color:#555;margin:6px 0 0;">Questions? Call ${BUSINESS_PHONE}.</p>`

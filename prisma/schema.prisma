@@ -1821,7 +1821,9 @@ model Payment {
   // ach | other (hand-recorded, routes/financials.ts) | discount (LEGACY — the retired 3%
   // non-card programme, 2026-08-25 -> 08-30; no writer today, rows kept so those invoices
   // still close to zero) | synchrony (the financed balance, Phase 6 Unit 6A 2026-10-09 — see the
-  // financing* columns below).
+  // financing* columns below) | write_off (a balance Kyle gave up on, 2026-12-13 — NOT money: it
+  // closes the homeowner balance like a discount row and every money reader excludes it through
+  // src/services/nonMoneyPayments.ts; see writeOffReason / writeOffBy below).
   method          String
   // What the money was FOR (Kyle, 2026-08-25: "a 1/3 deposit on every job.
   // Deposit required before it can be scheduled"). deposit | final | other.
@@ -1850,6 +1852,12 @@ model Payment {
   voidedAt        DateTime?
   voidedBy        String? // "human:crm-session" — the only actor that may void
   voidReason      String?
+  // A WRITE-OFF (Grok team request, Kyle-approved 2026-12-13; services/writeOff.ts): method "write_off",
+  // kind "other", payer "customer". The reason the person chose (the list's label — "Small balance" — or
+  // "Other — <their words>", shared/writeOff.ts) and the display name of who wrote it off ("Kyle"); the
+  // optional note is `note`. Reversed with the ordinary void above. Null on every other row.
+  writeOffReason  String?
+  writeOffBy      String?
   // A SYNCHRONY payment (Kyle, 2026-10-08, decisions 7, 8 and 12 of the one-estimating-system
   // plan; Phase 6 Unit 6A). method "synchrony": `amount` is the GROSS the customer authorized
   // Synchrony to release (the balance plus the financing fee — what the invoice is owed, so the

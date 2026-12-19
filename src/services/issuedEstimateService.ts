@@ -49,6 +49,8 @@ import { getIssuedQuoteMoney } from "./quoteMoney";
 import { ALL_OPTIONS, type EstimateOptionLetter } from "../../shared/estimateOptions";
 import { CONSENT_TEXT } from "../../shared/consentText";
 import { signedRootForJob } from "./invoiceGroup";
+import { quietReminders } from "./reminderQuiet";
+import { WRITE_OFF_METHOD } from "../../shared/writeOff";
 import { z } from "zod";
 
 /** House numbering continues the issued PDFs, the last of which was 2026-1010. */
@@ -1488,6 +1490,13 @@ export async function adoptSupersededInvoice(
     // it and adds it again on the new balance (the panel shows the base beside the fee).
     tx.financingFee.updateMany({ where: { estimateId: { in: replacedIds } }, data: { estimateId: me.id } }),
   ]);
+
+  // An invoice that EVER had a write-off - live or reversed (review finding F4, 2026-12-13; services/writeOff.ts) - keeps its reminders
+  // quiet: the count lives on the invoice's ROOT row, which is now this one. A reversal deliberately leaves them off, so a reversed
+  // write-off carries the quiet state across a revision exactly as a live one does.
+  if (payments.count > 0 && (await tx.payment.count({ where: { estimateId: me.id, method: WRITE_OFF_METHOD } })) > 0) {
+    await quietReminders(tx, me.id);
+  }
 
   // The job: the nearest replaced revision's, if it is still live.
   let jobVisitId: string | null = null;

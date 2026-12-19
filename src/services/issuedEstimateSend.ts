@@ -62,6 +62,7 @@ import { quotedRangesForIssued, type QuotedRangeRow } from "./quoteMoney";
 import { getActiveFinancingPlans, plansFromSnapshot } from "./financingSettings";
 import { billedTotalOf, parseWarrantyJson, paymentSummary, stripeConfigured, warrantyCoverageOf, type PaymentSummary } from "./stripePayments";
 import { depositDiscountRow, discountRows, invoiceDocumentRows } from "./paymentReceipts";
+import { adjustmentRowHtml, moneyPaidOf } from "./writeOffDisplay";
 import { FINANCING_IN_PROGRESS, financingInProgress } from "./financingFee";
 import { financedBalanceLabel } from "../../shared/financingDisplay";
 import { FINAL_BILL_TERMS } from "./paymentTerms";
@@ -232,7 +233,9 @@ export function invoiceAppendixOf(summary: PaymentSummary) {
       number: summary.number,
       documents: summary.documents.map((d) => ({ number: d.number, title: d.title, kind: d.kind, billedTotal: d.billedTotal, signedAt: d.signedAt })),
       billedTotal: summary.billedTotal,
-      totalPaid: summary.totalPaid,
+      // MONEY paid only; a write-off rides as its own neutral "Adjustment" line (services/writeOffDisplay.ts) so the arithmetic still adds up.
+      totalPaid: moneyPaidOf(summary),
+      writtenOff: summary.writtenOff,
       balance: summary.balance,
       financingFee: summary.financingFee ? { planNumber: summary.financingFee.planNumber, fee: summary.financingFee.fee, depositDiscount: summary.financingFee.depositDiscount, locked: summary.financingFee.locked, drifted: summary.financingFee.drifted } : null,
     }
@@ -455,8 +458,9 @@ export async function sendInvoiceEmail(
           <td style="text-align:right;font-weight:700;">$${summary.billedTotal.toFixed(2)}</td></tr>
         ${depositDiscountRow(summary)}
         ${discountRows(summary)}
-        ${summary.totalPaid > 0 ? `<tr><td style="padding:4px 0;color:#666;">Paid to date</td><td style="text-align:right;">$${summary.totalPaid.toFixed(2)}</td></tr>` : ""}
-        <tr><td style="padding:4px 0;font-weight:600;">${summary.paidInFull ? "Balance" : escapeHtml(financedBalanceLabel(summary.financingFee) ?? "Balance due")}</td><td style="text-align:right;font-weight:700;">${summary.paidInFull ? "PAID IN FULL" : `$${summary.balance.toFixed(2)}`}</td></tr>
+        ${moneyPaidOf(summary) > 0 ? `<tr><td style="padding:4px 0;color:#666;">Paid to date</td><td style="text-align:right;">$${moneyPaidOf(summary).toFixed(2)}</td></tr>` : ""}
+        ${adjustmentRowHtml(summary.writtenOff)}
+        <tr><td style="padding:4px 0;font-weight:600;">${summary.paidInFull ? "Balance" : escapeHtml(financedBalanceLabel(summary.financingFee) ?? "Balance due")}</td><td style="text-align:right;font-weight:700;">${summary.closedByWriteOff ? "$0.00" : summary.paidInFull ? "PAID IN FULL" : `$${summary.balance.toFixed(2)}`}</td></tr>
       </table>`;
 
   const firstName = est.customerName.trim().split(/\s+/)[0] || est.customerName;
@@ -480,7 +484,10 @@ export async function sendInvoiceEmail(
       : `<p style="font-size:14px;color:#555;">The balance on this invoice has changed since it was last reviewed with you. We will be in touch to confirm how the remaining $${summary.balance.toFixed(2)} is paid.</p>`)
     : "";
   // Due upon receipt (Kyle, 2026-10-08, services/paymentTerms.ts): this email IS the final invoice, so it says so.
-  const termsLine = summary.paidInFull
+  // An invoice closed by a write-off is NOT "paid in full" (2026-12-13): it says the balance is $0.00 and nothing more.
+  const termsLine = summary.closedByWriteOff
+    ? `<p style="font-size:14px;font-weight:600;color:#1a5c2e;">There is no balance due on this invoice. Thank you.</p>`
+    : summary.paidInFull
     ? `<p style="font-size:14px;font-weight:600;color:#1a5c2e;">This invoice is paid in full. Thank you.</p>`
     : `<p style="font-size:14px;font-weight:600;color:#1a5c2e;">${FINAL_BILL_TERMS}</p>`;
   const intro = reminder

@@ -34,7 +34,8 @@ import express from "express";
 import { z } from "zod";
 import { prisma } from "../lib/prisma";
 import { asyncHandler, readParam } from "../lib/routeHelpers";
-import { requireKylePower } from "../middleware/kylePowers";
+import { hasKylePower, requireKylePower } from "../middleware/kylePowers";
+import { CRM_POWERS } from "../../shared/crmPowers";
 import { fullBillOf, stripeConfigured } from "../services/stripePayments";
 import { groupSignedRows, INVOICE_DOC_SELECT, invoiceRootId, LIVE_SIGNED, rollupInvoice, type InvoiceDocRow } from "../services/invoiceGroup";
 import { chainChildrenByJob, getLaborRate, materialCostForJobs, mergeCostableChain } from "../services/jobCosting";
@@ -47,6 +48,10 @@ import { TreasuryError, executeSweep, readSweep, stripeFeeRows } from "../servic
 import type { StripeFeeRow } from "../services/treasury";
 import { createLedgerReplay } from "../services/inventory";
 import { NOT_VOID, PaymentVoidError, VOID_REASON_MAX, voidPayment } from "../services/paymentVoid";
+import { MONEY_METHOD_WHERE } from "../services/nonMoneyPayments";
+import { WriteOffError, writeOffBalance } from "../services/writeOff";
+import { WRITE_OFF_METHOD, WRITE_OFF_NOTE_MAX, WRITE_OFF_OTHER_MAX, WRITE_OFF_REASON_KEYS } from "../../shared/writeOff";
+import { actorNameOf } from "../lib/actorName";
 import { isUnlistedRefundId } from "../services/paymentRefunds";
 import {
   activeFinancingFeeFor, activeFinancingFeesByRoot, clearFinancingChoice, FEE_REMOVE_REASON_MAX, feeDollarsOf, FINANCING_AUTH_MAX, FINANCING_IN_PROGRESS,
@@ -355,6 +360,38 @@ financialsRouter.post("/payments", asyncHandler(async (req, res) => {
 }));
 
 /**
+ * WRITE OFF A BALANCE (Grok team request, Kyle-approved 2026-12-13; services/writeOff.ts holds every rule).
+ * CRM only, behind the `write_off_balances` power - Kyle holds it and grants it to an owner or admin login; the
+ * login's role is never consulted and the AI admin never passes. NO technician route, and none may be added.
+ * It sends the customer nothing: no receipt (unlike the hand-payment routes above), no text, no hub event.
+ * Body { estimateId, amount, reason, otherText?, note? }; 400 bad amount/reason, 404, 409 more than the balance
+ * or financing in progress.
+ */
+financialsRouter.post("/payments/write-off", requireKylePower("write_off_balances"), asyncHandler(async (req, res) => {
+  const body = z.object({
+    estimateId: z.string().min(1),
+    amount: z.number().finite(),
+    reason: z.enum(WRITE_OFF_REASON_KEYS, { message: "Pick a reason for the write-off." }),
+    otherText: z.string().max(WRITE_OFF_OTHER_MAX).nullish(),
+    note: z.string().max(WRITE_OFF_NOTE_MAX).nullish(),
+  }).parse(req.body ?? {});
+  try {
+    const payment = await writeOffBalance(prisma, {
+      estimateId: body.estimateId,
+      amount: body.amount,
+      reasonKey: body.reason,
+      otherText: body.otherText,
+      note: body.note,
+      actorName: await actorNameOf(req),
+    });
+    res.status(201).json(payment);
+  } catch (err) {
+    if (err instanceof WriteOffError) { res.status(err.statusCode).json({ error: err.message }); return; }
+    throw err;
+  }
+}));
+
+/**
  * Void a recorded payment (Kyle, 2026-10-08, decision 11: administrator only, reason required,
  * row kept and marked, audit trail). THE CRM SESSION IS THE ADMINISTRATOR — this router sits
  * behind pinAuthMiddleware, and there is deliberately no technician route for it
@@ -362,8 +399,17 @@ financialsRouter.post("/payments", asyncHandler(async (req, res) => {
  */
 financialsRouter.post("/payments/:id/void", asyncHandler(async (req, res) => {
   const body = z.object({ reason: z.string().max(VOID_REASON_MAX).optional() }).parse(req.body ?? {});
+  const paymentId = readParam(req, "id");
+  // REVERSING A WRITE-OFF IS THIS SAME VOID (2026-12-13, one tool for one task) - on a write_off row it needs the same
+  // power that wrote it off. Every other row keeps exactly the behaviour it had.
+  const target = await prisma.payment.findUnique({ where: { id: paymentId }, select: { method: true } });
+  const reversingWriteOff = target?.method === WRITE_OFF_METHOD;
+  if (reversingWriteOff && !hasKylePower(req, "write_off_balances")) {
+    res.status(403).json({ error: CRM_POWERS.write_off_balances.reason });
+    return;
+  }
   try {
-    const voided = await voidPayment(prisma, readParam(req, "id"), body.reason ?? "");
+    const voided = await voidPayment(prisma, paymentId, body.reason ?? "", reversingWriteOff ? await actorNameOf(req) : undefined);
     res.json({ ok: true, ...voided });
   } catch (err) {
     if (err instanceof PaymentVoidError) {
@@ -510,6 +556,12 @@ interface YearLedger {
   bankRows: BankExpenseRow[];
   /** How much sits unclassified (and so is NOT in Expenses yet) — the P&L says so rather than hiding it. */
   bankQueue: BankQueueSummary;
+  /**
+   * WRITE-OFFS (Grok team request, 2026-12-13): live write-off rows, in the month written off. NEVER in
+   * `collected` and never revenue - a balance Kyle gave up on. Their own ledger rows ("Write-off" in the CSV)
+   * and the "Written off this month / this year" figures. A reversed (voided) one is not here.
+   */
+  writeOffRows: { month: number; amount: number; date: Date; reason: string; by: string; note: string | null; paymentId: string; invoiceNumber: string | null }[];
 }
 
 /** CardSpend.kind → the P&L expense category. */
@@ -529,7 +581,7 @@ async function yearLedger(year: number): Promise<YearLedger> {
   const from = new Date(`${year}-01-01`);
   const to = new Date(`${year + 1}-01-01`);
 
-  const [estimates, payments, bills, spend, typed, fees, payroll, bankRows, bankQueue, paidOnCard, synchronyCuts, financingFees, refunds] = await Promise.all([
+  const [estimates, payments, writeOffs, bills, spend, typed, fees, payroll, bankRows, bankQueue, paidOnCard, synchronyCuts, financingFees, refunds] = await Promise.all([
     // INVOICED = signed, live. `status: "signed"` is an allow-list (2026-09-21, PUNCHLIST A9): a
     // signed row only ever moves to "void" (every writer of IssuedEstimate.status was audited),
     // and `not: "void"` would let any status nobody has thought of yet count as revenue.
@@ -544,7 +596,15 @@ async function yearLedger(year: number): Promise<YearLedger> {
     // and its refund is the negative row below in the month it went back. Dropping it here too
     // would subtract the same money twice.
     prisma.payment.findMany({
-      where: { status: { in: ["paid", "refunded"] }, method: { not: "discount" }, ...NOT_VOID, paidAt: { gte: from, lt: to }, ...EXCLUDE_TEST_PAYER },
+      // A WRITE-OFF (2026-12-13, services/writeOff.ts) is the same: it closes a balance, it is not money. It has its own query below.
+      where: { status: { in: ["paid", "refunded"] }, ...MONEY_METHOD_WHERE, ...NOT_VOID, paidAt: { gte: from, lt: to }, ...EXCLUDE_TEST_PAYER },
+    }),
+    // WRITE-OFFS (Grok team request, 2026-12-13): live rows only - a reversed one is taken back. Never collected;
+    // they ride beside it as their own ledger rows and the "Written off" figures.
+    prisma.payment.findMany({
+      where: { method: WRITE_OFF_METHOD, status: "paid", ...NOT_VOID, paidAt: { gte: from, lt: to }, ...EXCLUDE_TEST_PAYER },
+      select: { id: true, amount: true, paidAt: true, writeOffReason: true, writeOffBy: true, note: true, estimateId: true },
+      orderBy: { paidAt: "asc" },
     }),
     prisma.companyBill.findMany(),
     // THE CHARGE IS THE MONEY: every live card transaction, once, in its month.
@@ -593,7 +653,7 @@ async function yearLedger(year: number): Promise<YearLedger> {
     prisma.paymentRefund.findMany({
       where: {
         status: "succeeded", refundedAt: { gte: from, lt: to },
-        payment: { ...NOT_VOID, method: { not: "discount" }, ...EXCLUDE_TEST_PAYER },
+        payment: { ...NOT_VOID, ...MONEY_METHOD_WHERE, ...EXCLUDE_TEST_PAYER },
       },
       select: { id: true, amount: true, reason: true, refundedAt: true, stripeRefundId: true, payment: { select: { method: true, payer: true, amount: true, estimateId: true } } },
     }),
@@ -608,6 +668,10 @@ async function yearLedger(year: number): Promise<YearLedger> {
     select: { id: true, number: true, account: { select: { name: true } } },
   });
   const feeRootById = new Map(feeRoots.map((r) => [r.id, r]));
+  // The invoice number each write-off was against, for the ledger row and the CSV.
+  const woIds = [...new Set(writeOffs.map((w) => w.estimateId).filter((id): id is string => !!id))];
+  const woInvoices = woIds.length === 0 ? [] : await prisma.issuedEstimate.findMany({ where: { id: { in: woIds } }, select: { id: true, number: true } });
+  const woNumberById = new Map(woInvoices.map((e) => [e.id, e.number]));
 
   return {
     invoiced: [...estimates.map((est) => ({
@@ -689,6 +753,10 @@ async function yearLedger(year: number): Promise<YearLedger> {
     payroll,
     bankRows,
     bankQueue,
+    writeOffRows: writeOffs.map((w) => ({
+      month: w.paidAt!.getMonth(), amount: w.amount, date: w.paidAt!, reason: w.writeOffReason ?? "", by: w.writeOffBy ?? "",
+      note: w.note, paymentId: w.id, invoiceNumber: w.estimateId ? woNumberById.get(w.estimateId) ?? null : null,
+    })),
   };
 }
 
@@ -812,10 +880,13 @@ export async function financialSummary(year: number) {
     // Bank expenses — the statements' new money out. Its own column too, so Kyle can see what the import added.
     const bank = ledger.bankRows.filter((r) => r.month === month).reduce((s, r) => s + r.amount, 0);
     const expenses = spendExp + typedExp + billExp + stripeFees + synchronyCuts + payroll + bank;
+    // Written off this month (2026-12-13) - its OWN figure: never in collected, never in expenses, never in net.
+    const writtenOff = ledger.writeOffRows.filter((r) => r.month === month).reduce((s, r) => s + r.amount, 0);
     return {
       month,
       invoiced: round2(invoiced),
       collected: round2(collected),
+      writtenOff: round2(writtenOff),
       stripeFees: round2(stripeFees),
       synchronyCuts: round2(synchronyCuts),
       payroll: round2(payroll),
@@ -861,9 +932,17 @@ export async function financialSummary(year: number) {
       lastImportAt: ledger.bankQueue.lastImportAt,
     },
     months,
+    // "Written off this month / this year" (Grok team request, 2026-12-13): the selected year's total, and - ONLY when that
+    // year is the current one (null otherwise, review finding F6) - this calendar month's. Never part of collected.
+    writtenOff: {
+      thisYear: round2(months.reduce((s, m) => s + m.writtenOff, 0)),
+      // null for any year but the current one: there is no "this month" in 2025, and a $0.00 tile would read as "nothing written off".
+      thisMonth: year === new Date().getFullYear() ? months[new Date().getMonth()].writtenOff : null,
+    },
     totals: {
       invoiced: round2(months.reduce((s, m) => s + m.invoiced, 0)),
       collected: round2(months.reduce((s, m) => s + m.collected, 0)),
+      writtenOff: round2(months.reduce((s, m) => s + m.writtenOff, 0)),
       stripeFees: round2(months.reduce((s, m) => s + m.stripeFees, 0)),
       synchronyCuts: round2(months.reduce((s, m) => s + m.synchronyCuts, 0)),
       payroll: round2(months.reduce((s, m) => s + m.payroll, 0)),
@@ -1186,6 +1265,10 @@ financialsRouter.get("/export", asyncHandler(async (req, res) => {
   for (const c of ledger.collected) {
     // A card refund recorded from Stripe (2026-10-09, ruling 7) is a negative collected row in the month it was made.
     rows.push(`${c.date.toISOString().slice(0, 10)},income,collected,${esc(`${c.refund ? "Refund" : "Payment"} (${c.method}${c.payer === "warranty" ? ", warranty company" : ""})${c.note ? ` — ${c.note}` : ""}`)},${c.amount.toFixed(2)}`);
+  }
+  // WRITE-OFFS (2026-12-13): their own "Write-off" type - who, what and why - and NOT in the collected rows above.
+  for (const w of ledger.writeOffRows) {
+    rows.push(`${w.date.toISOString().slice(0, 10)},Write-off,written off,${esc(`Write-off${w.invoiceNumber ? ` — Invoice ${w.invoiceNumber}` : ""}: ${w.reason}, by ${w.by}${w.note ? ` — ${w.note}` : ""}`)},${w.amount.toFixed(2)}`);
   }
   // THE MONEY (Kyle, 2026-09-19): every card charge once, and every typed not-on-card P.O. amount.
   for (const s of ledger.spendRows) {

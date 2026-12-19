@@ -493,6 +493,38 @@ describe("the report PDF", () => {
     expect(bareSection).not.toContain("Code compliance");
   });
 
+  it("an invoice closed by a WRITE-OFF prints a $0.00 balance and a neutral Adjustment line - never PAID IN FULL, and no write-off in the payments list (2026-12-13)", async () => {
+    // The invoice above is paid by one $525 check. Make it a $520.13 check plus a $4.87 write-off (directly, as the route would write it).
+    const check = await prisma.payment.findFirstOrThrow({ where: { estimateId: rootId, method: "check" } });
+    await prisma.payment.update({ where: { id: check.id }, data: { amount: 520.13 } });
+    const wo = await prisma.payment.create({
+      data: {
+        estimateId: rootId, customerId, amount: 4.87, method: "write_off", kind: "other", status: "paid", payer: "customer",
+        paidAt: new Date("2026-10-23T18:00:00Z"), writeOffReason: "Small balance", writeOffBy: "Kyle",
+      },
+    });
+    try {
+      const { generateCompletionReport } = await import("../src/services/pdfGenerator");
+      const text = pdfText((await generateCompletionReport(jobId)).pdf);
+      expect(text).toContain("Job Completion Report"); // control: the report is readable
+      expect(text).toContain("BALANCE $0.00");
+      expect(text).toContain("Invoice total: $525.00");
+      expect(text).toContain("Paid to date: $520.13"); // money only - not $525.00
+      expect(text).toContain("Adjustment: -$4.87");
+      expect(text).toContain("Balance: $0.00");
+      expect(text).not.toContain("PAID IN FULL");
+      expect(text).not.toContain("Paid in full on");
+      // "Payments received" lists the check and never the write-off row
+      expect(text).toContain("paid by check");
+      expect(text).not.toContain("$4.87 paid");
+      expect(text).not.toContain("Written off");
+      expect(text).not.toContain("Write-off");
+    } finally {
+      await prisma.payment.delete({ where: { id: wo.id } });
+      await prisma.payment.update({ where: { id: check.id }, data: { amount: 525 } });
+    }
+  });
+
   it("omits a line with no write-up", async () => {
     await request(app).delete(`/jobs/${jobId}/completion-lines/${lineBare}`);
     const { generateCompletionReport } = await import("../src/services/pdfGenerator");

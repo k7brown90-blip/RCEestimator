@@ -43,6 +43,12 @@ export const CRM_POWERS = {
     label: "Approve what the agents draft",
     reason: "Only Kyle can approve what the agents draft. Kyle can turn this on for you under Team → CRM login.",
   },
+  // Write off an invoice balance (Grok team request, Kyle-approved 2026-12-13; services/writeOff.ts). Kyle always holds it and grants it to an
+  // owner or admin login here; the role is never consulted. It also gates REVERSING a write-off. The technician router has no route.
+  write_off_balances: {
+    label: "Write off an invoice balance, and reverse a write-off",
+    reason: "Only Kyle can write off an invoice balance. Kyle can turn this on for you under Team → CRM login.",
+  },
   // W2-E (Kyle 2026-11-23 item 7): who may wake Claude Code with "@Coding" in a Team, group or crew chat. Kyle always holds it; he grants it to
   // others here. Decided from the author's stored login (services/hubCoding.ts), never from a name.
   coding_requests: {

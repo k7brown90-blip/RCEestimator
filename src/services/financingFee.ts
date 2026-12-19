@@ -308,9 +308,10 @@ export function financingDepositReason(summary: { depositRequired: boolean; depo
  * not merely "Deposit required" unticked (which would earn the 3% with no deposit at all). Null when
  * a third of the billed documents has been collected.
  */
-export function withDepositReason(summary: { billedTotal: number; depositDue: number; totalPaid: number }): string | null {
+export function withDepositReason(summary: { billedTotal: number; depositDue: number; totalPaid: number; writtenOff?: number }): string | null {
   const third = depositThirdCents(summary);
-  return dollarsToCents(summary.totalPaid) + 1 >= third && third > 0 ? null : FINANCING_DEPOSIT_FIRST;
+  // MONEY in, not a write-off (2026-12-13): a balance Kyle gave up on is not a deposit.
+  return dollarsToCents(summary.totalPaid - (summary.writtenOff ?? 0)) + 1 >= third && third > 0 ? null : FINANCING_DEPOSIT_FIRST;
 }
 
 /**
@@ -338,10 +339,10 @@ export function financingBlockedReason(summary: {
 }
 
 /** The balance a WITH-deposit verification is worked on: what remains once the deposit is paid. */
-function withDepositBalanceCents(summary: { billedTotal: number; depositDue: number; balanceBeforeFee: number; totalPaid: number }): number {
+function withDepositBalanceCents(summary: { billedTotal: number; depositDue: number; balanceBeforeFee: number; totalPaid: number; writtenOff?: number }): number {
   const third = depositThirdCents(summary);
   // Not yet paid: show the figures the plan WILL have once it is (the deposit owed off the total). Paid: the real balance.
-  return dollarsToCents(summary.totalPaid) >= third ? dollarsToCents(summary.balanceBeforeFee) : dollarsToCents(summary.billedTotal) - third;
+  return dollarsToCents(summary.totalPaid - (summary.writtenOff ?? 0)) >= third ? dollarsToCents(summary.balanceBeforeFee) : dollarsToCents(summary.billedTotal) - third;
 }
 
 /** What "Verify financing" shows: the balance, the customer's choice, and each plan's figures for each option. */

@@ -51,6 +51,8 @@ import { MonthEndSweepCard } from "../components/MonthEndSweepCard";
 import { CollapsibleCard } from "../components/CollapsibleCard";
 import { BankQueueCard, BankStatementsCard, BillConfirmationNote } from "../components/BankCards";
 import { RefundedPaymentNote, VoidPaymentButton, VoidedPaymentNote } from "../components/VoidPaymentButton";
+import { writeOffRowText } from "../components/WriteOffBalance";
+import { CLOSED_WRITTEN_OFF_LABEL, WRITE_OFF_METHOD } from "../../../shared/writeOff";
 import type { BankConfirmations } from "../lib/types";
 
 /** Expenses-by-category row labels: bill:x -> "bills — x", payroll:x -> "payroll — x", bank:x -> "bank — x", stripe_fees -> "Stripe fees". */
@@ -177,6 +179,23 @@ export function FinancialsPage() {
           A statement line that is a transfer (a set-aside into savings, anything to or from Stripe) or already counted (payroll, a P.O.'s typed amount, a scheduled bill, a payment you recorded) adds nothing here: the P&L has that money by the other route.
           Money still owed is per invoice (billed − paid), not per month — see Outstanding below.
         </p>
+        {/* "Written off this month / this year" (Grok team request, 2026-12-13): balances given up on. NOT collected and not in Net. */}
+        {summary && (
+          <div className="mb-2 flex flex-wrap gap-2" aria-label="Written off">
+            {/* The month tile only for the CURRENT year (the server sends null otherwise): a past year has no "this month", and $0.00 would read as "nothing written off". */}
+            {summary.writtenOff?.thisMonth != null && (
+              <div className="rounded-lg border border-rce-border px-3 py-1.5">
+                <div className="text-[10px] uppercase tracking-wide text-rce-muted">Written off this month</div>
+                <div className="font-semibold tabular-nums text-slate-600">{money(summary.writtenOff.thisMonth)}</div>
+              </div>
+            )}
+            <div className="rounded-lg border border-rce-border px-3 py-1.5">
+              <div className="text-[10px] uppercase tracking-wide text-rce-muted">{summary.writtenOff?.thisMonth != null ? "Written off this year" : `Written off in ${summary.year}`}</div>
+              <div className="font-semibold tabular-nums text-slate-600">{money(summary.writtenOff?.thisYear ?? 0)}</div>
+            </div>
+            <p className="max-w-md self-center text-xs text-rce-muted">Balances written off are not money collected and are not in the Collected column. Each one is a "Write-off" row in the tax-year CSV.</p>
+          </div>
+        )}
         {summary && (summary.bank?.unclassified ?? 0) > 0 && (
           <p className="mb-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
             {summary.bank!.unclassified} bank line{summary.bank!.unclassified === 1 ? "" : "s"} ({money(summary.bank!.unclassifiedOut)} out) {summary.bank!.unclassified === 1 ? "is" : "are"} not classified yet and {summary.bank!.unclassified === 1 ? "is" : "are"} not in Expenses — classify {summary.bank!.unclassified === 1 ? "it" : "them"} in the Bank lines card below.
@@ -1303,7 +1322,8 @@ function PaymentsCard({
             {payments.slice(0, ledgerLimit).map((p) => (
               <li key={p.id} className="flex items-start justify-between gap-2 rounded-lg border border-rce-border px-3 py-2 text-sm">
                 <span className={`min-w-0${p.voidedAt ? " line-through" : ""}`}>
-                  <span className="font-medium capitalize">{p.method}</span>
+                  {/* A write-off (2026-12-13) is its own ledger type, muted — it is not money received. */}
+                  <span className={`font-medium capitalize${p.method === WRITE_OFF_METHOD ? " italic text-slate-500" : ""}`}>{p.method === WRITE_OFF_METHOD ? "Write-off" : p.method}</span>
                   {/* Whose money (Kyle, 2026-09-10): a warranty company's check is labelled as such. */}
                   {p.payer === "warranty" && (
                     <span className="ml-2 rounded bg-green-100 px-1.5 py-0.5 text-[11px] text-green-800">warranty company</span>
@@ -1316,7 +1336,7 @@ function PaymentsCard({
                     {p.method === "synchrony" && p.financingPlanNumber ? ` · Plan ${p.financingPlanNumber}` : ""}
                     {p.method === "synchrony" && p.financingAuthNumber ? ` · auth #${p.financingAuthNumber}` : ""}
                     {p.method === "synchrony" && p.financingNet != null ? ` · net funded ${money(p.financingNet)} (Synchrony's cut ${money(p.financingCut ?? 0)})` : ""}
-                    {p.note ? ` · ${p.note}` : ""}
+                    {p.method === WRITE_OFF_METHOD ? ` · ${writeOffRowText(p)}` : p.note ? ` · ${p.note}` : ""}
                     {p.status !== "paid" ? ` · ${p.status}` : ""}
                   </span>
                 </span>
@@ -1324,7 +1344,7 @@ function PaymentsCard({
                     only. A voided row stays in the ledger, struck through, and counts nowhere. */}
                 <span className="flex shrink-0 flex-col items-end gap-1">
                   <span className={`font-medium tabular-nums${p.voidedAt ? " line-through" : ""}`}>{money(p.amount)}</span>
-                  <VoidedPaymentNote voidedAt={p.voidedAt} voidReason={p.voidReason} />
+                  <VoidedPaymentNote voidedAt={p.voidedAt} voidReason={p.voidReason} writeOff={p.method === WRITE_OFF_METHOD} />
                   {/* A card refund made in Stripe, recorded by the webhook (2026-10-09, ruling 7) — no button: the refund is made in Stripe. */}
                   <RefundedPaymentNote payment={p} />
                   <VoidPaymentButton payment={p} onVoided={onChange} />
@@ -1355,9 +1375,12 @@ function InvoiceRow({ inv }: { inv: InvoiceSummary }) {
   const wOwes = warrantyOwes(inv);
   const warrantyStillOwes = hasWarranty && wOwes > OWED_EPSILON;
   const company = inv.warrantyClaim?.company ?? "Warranty company";
-  const s = inv.paymentStatus === "paid" && warrantyStillOwes
-    ? { label: "homeowner paid — warranty owes", tone: "bg-amber-100 text-amber-900" }
-    : STATUS_META[inv.paymentStatus];
+  // A balance written off is not PAID (2026-12-13): "Closed — written off", never "paid in full".
+  const s = inv.closedByWriteOff
+    ? { label: CLOSED_WRITTEN_OFF_LABEL, tone: "bg-slate-200 text-slate-700" }
+    : inv.paymentStatus === "paid" && warrantyStillOwes
+      ? { label: "homeowner paid — warranty owes", tone: "bg-amber-100 text-amber-900" }
+      : STATUS_META[inv.paymentStatus];
   return (
     <li className="rounded-lg border border-rce-border">
       <button type="button" title="Open this invoice" onClick={() => drawers.open("invoice", inv.id)} className="flex w-full items-start justify-between gap-3 px-3 py-2 text-left text-sm">
@@ -1381,7 +1404,9 @@ function InvoiceRow({ inv }: { inv: InvoiceSummary }) {
         </span>
         <span className="shrink-0 text-right">
           <span className="block font-semibold tabular-nums">{money(inv.billedTotal)}</span>
-          {inv.paymentStatus === "paid" ? (
+          {inv.closedByWriteOff ? (
+            <span className="block text-xs text-slate-500">written off {money(inv.writtenOff ?? 0)}</span>
+          ) : inv.paymentStatus === "paid" ? (
             <span className="block text-xs text-emerald-700">
               {hasWarranty ? "Homeowner paid" : "paid"}{inv.lastPaidAt ? ` ${new Date(inv.lastPaidAt).toLocaleDateString()}` : ""}
             </span>

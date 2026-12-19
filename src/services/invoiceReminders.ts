@@ -33,6 +33,7 @@ import { sendInvoiceEmail } from "./issuedEstimateSend";
 import { invoiceRootId } from "./invoiceGroup";
 import { FINANCING_IN_PROGRESS, financingInProgress } from "./financingFee";
 import { logSystemEvent } from "./systemEvents";
+import { MAX_REMINDERS } from "./reminderQuiet";
 
 /**
  * FINANCING IN PROGRESS (Kyle, 2026-10-08; Phase 6 Unit 6C, item K). A customer whose balance is
@@ -49,7 +50,8 @@ export const REMINDER_PAUSED_FOR_FINANCING =
   `${FINANCING_IN_PROGRESS} — no reminder is sent. If the financing falls through, remove the financing verification (with a reason) and reminders resume.`;
 
 const QUIET_DAYS = 7;
-const MAX_REMINDERS = 3;
+/** The sweep's ceiling (services/reminderQuiet.ts): a write-off, and its reversal, set an invoice's count to it so the sweep never mails it again on its own. */
+export { MAX_REMINDERS };
 
 export async function sendInvoiceReminder(
   prisma: PrismaClient,

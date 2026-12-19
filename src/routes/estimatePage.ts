@@ -39,6 +39,7 @@ import {
 import { renderEstimatePage, renderUnavailable } from "../services/issuedEstimateRender";
 import { notifyOwnerSigned, publicBaseUrl } from "../services/issuedEstimateSend";
 import { paymentSummary } from "../services/stripePayments";
+import { moneyPaidOf } from "../services/writeOffDisplay";
 import { createJobFromSignedEstimate } from "../services/accountSpine";
 import { archiveCompetingEstimates } from "../services/estimateArchive";
 import { saveCustomerFinancingChoice } from "../services/financingFee";
@@ -95,6 +96,7 @@ async function depositState(estimate: { id: string; signedAt: Date | null; token
     required: summary.depositRequired,
     satisfied: summary.depositSatisfied,
     paidInFull: summary.paidInFull,
+    closedByWriteOff: summary.closedByWriteOff,
     payUrl: summary.depositPayUrl,
     // The block renders for a multi-document invoice, or whenever a financing fee is on it
     // (2026-10-09): the balance carries the fee, so the page must say what the balance is. It reads
@@ -102,7 +104,7 @@ async function depositState(estimate: { id: string; signedAt: Date | null; token
     // (Kyle, 2026-11-28, "Remove from customer view").
     invoice: summary.documents.length > 1 || summary.financingFee
       ? {
-        number: summary.number, documents: summary.documents, billedTotal: summary.billedTotal, totalPaid: summary.totalPaid, balance: summary.balance,
+        number: summary.number, documents: summary.documents, billedTotal: summary.billedTotal, totalPaid: moneyPaidOf(summary), writtenOff: summary.writtenOff, balance: summary.balance,
         // `locked` (2026-10-09): once the Synchrony payment is recorded the fee is paid and the pay links reopen for anything still owed. `drifted`: the balance moved off what the fee was verified on, so the "amount financed" label is off.
         financingFee: summary.financingFee ? { planNumber: summary.financingFee.planNumber, fee: summary.financingFee.fee, locked: summary.financingFee.locked, depositDiscount: summary.financingFee.depositDiscount, drifted: summary.financingFee.drifted } : null,
       }

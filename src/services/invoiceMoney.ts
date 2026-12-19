@@ -13,17 +13,22 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { INVOICE_DOC_SELECT, LIVE_SIGNED_CHANGE_ORDER, rollupInvoice, type InvoiceDocRow, type InvoiceGroup } from "./invoiceGroup";
 import { splitPaidByPayer } from "./stripePayments";
+import { collectedOf } from "./paymentRefunds";
 import { activeFinancingFeesByRoot, netFeeOf, type FinancingFeeView } from "./financingFee";
+import { WRITE_OFF_METHOD } from "../../shared/writeOff";
 
 const round2 = (n: number): number => Math.round(n * 100) / 100;
 
 export type InvoicePaymentStatus = "paid" | "deposit_paid" | "partial" | "unpaid";
 
 /** The payment status of an invoice: the one rule (paid in full, else deposit met when required, else partial, else unpaid). */
-export function invoicePaymentStatus(input: { totalPaid: number; owed: number; depositRequired: boolean; depositDue: number }): InvoicePaymentStatus {
+export function invoicePaymentStatus(input: { totalPaid: number; writtenOff?: number; owed: number; depositRequired: boolean; depositDue: number }): InvoicePaymentStatus {
+  // "paid" is the SETTLEMENT test: a write-off closes the balance (the row then reads "Closed — written off" via closedByWriteOff).
   if (input.totalPaid >= input.owed - 0.01) return "paid";
-  if (input.depositRequired && input.totalPaid >= input.depositDue - 0.01) return "deposit_paid";
-  return input.totalPaid > 0.009 ? "partial" : "unpaid";
+  // Deposit and partial are about MONEY (review finding F3, 2026-12-13): a write-off is not a deposit, and a write-off alone is not a part-payment.
+  const money = input.totalPaid - (input.writtenOff ?? 0);
+  if (input.depositRequired && money >= input.depositDue - 0.01) return "deposit_paid";
+  return money > 0.009 ? "partial" : "unpaid";
 }
 
 const PAID_SELECT = { estimateId: true, amount: true, method: true, paidAt: true, payer: true, refundedAmount: true } as const;
@@ -74,8 +79,13 @@ export interface InvoiceMoney {
   financingFee: FinancingFeeView | null;
   /** The documents plus the financing fee. */
   owed: number;
-  /** The homeowner's paid total (a settlement figure: legacy "discount" rows stay in). */
+  /** The homeowner's paid total (a settlement figure: legacy "discount" rows and write-offs stay in). */
   totalPaid: number;
+  /** The live write-off rows' total (2026-12-13): inside `totalPaid` because it closes the balance, but never money. */
+  writtenOff: number;
+  /** Paid up BECAUSE of a write-off: the status reads "Closed — written off", never "Paid in full". */
+  closedByWriteOff: boolean;
+  /** When MONEY last landed — a write-off is not a payment, so it never sets this. */
   lastPaidAt: Date | null;
   paymentStatus: InvoicePaymentStatus;
 }
@@ -87,7 +97,10 @@ export function invoiceMoneyOf(root: InvoiceDocRow, inputs: InvoiceMoneyInputs):
   const financingFee = inputs.feesByRoot.get(root.id) ?? null;
   const owed = round2(group.billedTotal + (financingFee ? netFeeOf(financingFee) : 0));
   const totalPaid = split.customerPaid;
-  const lastPaidAt = split.customer.reduce<Date | null>((latest, r) => (r.paidAt && (!latest || r.paidAt > latest) ? r.paidAt : latest), null);
-  const paymentStatus = invoicePaymentStatus({ totalPaid, owed, depositRequired: group.depositRequired, depositDue: group.depositDue });
-  return { group, split, financingFee, owed, totalPaid, lastPaidAt, paymentStatus };
+  const writtenOff = round2(split.customer.filter((r) => r.method === WRITE_OFF_METHOD).reduce((s, r) => s + collectedOf(r), 0));
+  const lastPaidAt = split.customer
+    .filter((r) => r.method !== WRITE_OFF_METHOD)
+    .reduce<Date | null>((latest, r) => (r.paidAt && (!latest || r.paidAt > latest) ? r.paidAt : latest), null);
+  const paymentStatus = invoicePaymentStatus({ totalPaid, writtenOff, owed, depositRequired: group.depositRequired, depositDue: group.depositDue });
+  return { group, split, financingFee, owed, totalPaid, writtenOff, closedByWriteOff: paymentStatus === "paid" && writtenOff > 0.009, lastPaidAt, paymentStatus };
 }

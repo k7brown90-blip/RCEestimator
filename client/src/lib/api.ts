@@ -117,6 +117,7 @@ import type { DraftOptionSet } from "../../../shared/estimateOptions";
 import type { FinancingChoiceOption, FinancingPlan } from "../../../shared/financing";
 import type { FinancingStatus } from "../../../shared/financingDisplay";
 import type { QuoteRange } from "../../../shared/quoteMoney";
+import type { WriteOffReasonKey } from "../../../shared/writeOff";
 import type { NotPlacedScope } from "../../../shared/suggestedLines";
 import type { CompletionEntryBody, CompletionLinesResponse, CompletionLineView, ReceiptReportOption } from "../../../shared/jobCompletion";
 import type {
@@ -246,8 +247,10 @@ export interface FinancialsSummary {
    * already-counted line is not here.
    */
   /** synchronyCuts (2026-10-09): what Synchrony kept from financed balances — inside expenses, like stripeFees; its own category row. */
-  months: { month: number; invoiced: number; collected: number; stripeFees: number; synchronyCuts?: number; payroll: number; bank: number; expenses: number; net: number }[];
-  totals: { invoiced: number; collected: number; stripeFees: number; synchronyCuts?: number; payroll: number; bank: number; expenses: number; net: number };
+  months: { month: number; invoiced: number; collected: number; /** Written off that month (2026-12-13) — its own figure, never in collected. */ writtenOff?: number; stripeFees: number; synchronyCuts?: number; payroll: number; bank: number; expenses: number; net: number }[];
+  totals: { invoiced: number; collected: number; writtenOff?: number; stripeFees: number; synchronyCuts?: number; payroll: number; bank: number; expenses: number; net: number };
+  /** "Written off this month / this year" (2026-12-13): the selected year's total, and this calendar month's ONLY when the year is the current one (null for a past year, which shows no month tile). Never part of collected. */
+  writtenOff?: { thisMonth: number | null; thisYear: number };
   expensesByCategory: { category: string; monthly: number[]; total: number }[];
   /** The bank queue: lines nobody has classified are NOT in Expenses yet, and the P&L says so. */
   bank?: { accounts: number; unclassified: number; unclassifiedOut: number; lastImportAt: string | null };
@@ -425,6 +428,13 @@ export interface PaymentInfo {
   depositSatisfied: boolean;
   /** The HOMEOWNER is paid up; the warranty share may still be open (Kyle, 2026-09-10). */
   paidInFull: boolean;
+  /**
+   * WRITE-OFFS (2026-12-13): the live write-off rows' total. `totalPaid` and `balance` are SETTLEMENT figures that include it, so what the
+   * customer actually paid is `totalPaid - writtenOff`. Optional so an older server build parses.
+   */
+  writtenOff?: number;
+  /** Paid up BECAUSE of a write-off: reads "Closed — written off", never "Paid in full". */
+  closedByWriteOff?: boolean;
   /** Both payers paid up. */
   fullyPaid?: boolean;
   payUrl: string;
@@ -452,6 +462,10 @@ export interface PaymentInfo {
     /** "customer" | "warranty" (Kyle, 2026-09-10). */
     payer?: string;
     checkNumber?: string | null;
+    /** A write-off row's own words (2026-12-13): the reason, who wrote it off, the optional note. Null on every other row. */
+    note?: string | null;
+    writeOffReason?: string | null;
+    writeOffBy?: string | null;
     /** Voided (Kyle, 2026-10-08): still listed, struck through, counted nowhere. */
     voidedAt?: string | null;
     voidReason?: string | null;
@@ -528,6 +542,9 @@ export interface PaymentRow {
   voidedAt?: string | null;
   voidedBy?: string | null;
   voidReason?: string | null;
+  /** A write-off row (2026-12-13): the reason, who wrote it off. Null on every other row. */
+  writeOffReason?: string | null;
+  writeOffBy?: string | null;
   /** A Synchrony row (2026-10-09): plan, authorization number, net funded and Synchrony's cut. */
   financingPlanNumber?: string | null;
   financingAuthNumber?: string | null;
@@ -2058,6 +2075,12 @@ export const api = {
       `/financials/payments/${paymentId}/void`,
       { method: "POST", body: JSON.stringify({ reason }) },
     ),
+  /**
+   * WRITE OFF A BALANCE (Grok team request, 2026-12-13; routes/financials.ts): closes an uncollectible balance without counting as money, and sends the
+   * customer nothing. Needs the `write_off_balances` power. The amount is more than $0 and no more than the balance; "Other" needs `otherText`.
+   */
+  writeOffBalance: (input: { estimateId: string; amount: number; reason: WriteOffReasonKey; otherText?: string; note?: string }) =>
+    request<PaymentRow>("/financials/payments/write-off", { method: "POST", body: JSON.stringify(input) }),
   /** Every warranty receivable — signed estimates with a claim, with money and status (Kyle, 2026-09-10). */
   warrantyReceivables: () => request<WarrantyReceivables>("/warranty-receivables"),
   // ─── Company settings ───────────────────────────────────────────────────

@@ -36,6 +36,7 @@ import { activeFinancingFeeFor, FINANCING_IN_PROGRESS, financingInProgress, fina
 import { BALANCE_DUE_TERMS } from "./paymentTerms";
 import { collectedOf, recordRefundEvent, recordRefundsFromCharge } from "./paymentRefunds";
 import { emitHubEventSafe } from "./hubEvents";
+import { WRITE_OFF_METHOD } from "../../shared/writeOff";
 
 export function stripeConfigured(): boolean {
   return Boolean(process.env.STRIPE_SECRET_KEY);
@@ -351,6 +352,14 @@ export interface PaymentSummary {
    * Dates and words only — no rate, no fee.
    */
   financingStatus: FinancingStatusView | null;
+  /**
+   * WRITE-OFFS (Grok team request, 2026-12-13; services/writeOff.ts): the live write-off rows' total. `totalPaid` and
+   * `balance` are SETTLEMENT figures that include it (it closes the balance exactly like a retired "discount" row did),
+   * so the money the homeowner actually paid is `totalPaid - writtenOff`. It is never collected, never a deposit.
+   */
+  writtenOff: number;
+  /** Paid up (`paidInFull`) BECAUSE of a live write-off: the invoice reads "Closed — written off", never "Paid in full". */
+  closedByWriteOff: boolean;
   depositSatisfied: boolean;
   /** The HOMEOWNER is paid up (balance ≤ $0.01). The warranty share may still be open. */
   paidInFull: boolean;
@@ -363,6 +372,11 @@ export interface PaymentSummary {
     /** "customer" | "warranty" (Kyle, 2026-09-10). */
     payer: string;
     checkNumber: string | null;
+    /** The free-text note on the row (a write-off's optional note; a hand payment's check detail). */
+    note: string | null;
+    /** A write-off row (2026-12-13): the reason the person chose and who wrote it off. Null on every other row. */
+    writeOffReason: string | null;
+    writeOffBy: string | null;
     /**
      * Voided (Kyle, 2026-10-08, decision 11): the row stays listed, struck through, and counts
      * in none of the figures above. services/paymentVoid.ts.
@@ -470,6 +484,8 @@ export async function paymentSummary(
   const split = splitPaidByPayer(paid);
   const totalPaid = split.customerPaid;
   const depositPaid = round2(split.customer.filter((p) => p.kind === "deposit").reduce((s, p) => s + collectedOf(p), 0));
+  // A write-off closes the balance but is NOT money (services/nonMoneyPayments.ts): it never opens the deposit gate.
+  const writtenOff = round2(split.customer.filter((p) => p.method === WRITE_OFF_METHOD).reduce((s, p) => s + collectedOf(p), 0));
   const depositDue = group.depositDue;
   // The financing fee (Kyle, 2026-10-08; services/financingFee.ts): its own record on the root,
   // never in billedTotal or depositDue — a third of the documents, never of the fee. What is
@@ -507,14 +523,17 @@ export async function paymentSummary(
     // Any money at or past the deposit satisfies the gate — a customer who paid
     // in full up front did not fail to pay a deposit. No deposit required
     // (depositDue 0) satisfies it outright: nothing gates scheduling.
-    depositSatisfied: totalPaid >= depositDue - 0.01,
+    depositSatisfied: round2(totalPaid - writtenOff) >= depositDue - 0.01,
+    writtenOff,
+    closedByWriteOff: homeownerBalance <= 0.01 && writtenOff > 0.009,
     paidInFull: homeownerBalance <= 0.01,
     fullyPaid: homeownerBalance <= 0.01 && (!warranty || warranty.balance <= 0.01),
     payUrl: `${origin}/pay/${est.token}`,
     depositPayUrl: `${origin}/pay/${est.token}?type=deposit`,
     payments: payments.map((p) => ({
       id: p.id, amount: p.amount, method: p.method, kind: p.kind, status: p.status, paidAt: p.paidAt,
-      payer: p.payer, checkNumber: p.checkNumber, voidedAt: p.voidedAt, voidReason: p.voidReason,
+      payer: p.payer, checkNumber: p.checkNumber, note: p.note, writeOffReason: p.writeOffReason, writeOffBy: p.writeOffBy,
+      voidedAt: p.voidedAt, voidReason: p.voidReason,
       financingPlanNumber: p.financingPlanNumber, financingAuthNumber: p.financingAuthNumber,
       financingNet: p.financingNet, financingCut: p.financingCut,
       refundedAmount: p.refundedAmount, refundedAt: p.refundedAt,
@@ -559,6 +578,8 @@ export async function chargeableAmount(
   // the root, and the root is what the session and the payment are recorded
   // against (Kyle, 2026-09-20: "allow a single payment once its all finished").
   const summary = (await paymentSummary(prisma, est.id, "https://unused.invalid"))!;
+  // A balance written off (2026-12-13) was not "paid": the customer is simply told nothing is due.
+  if (summary.closedByWriteOff) return { ok: false, reason: "There is no balance due on this invoice." };
   if (summary.paidInFull) return { ok: false, reason: "This invoice has already been paid — thank you!" };
   // THE CARD PATH NEVER SEES THE FEE (Kyle, 2026-10-08; services/financingFee.ts). While a
   // financing fee is applied AND NOT YET PAID the balance carries it, and a card must never be

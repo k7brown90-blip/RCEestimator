@@ -32,6 +32,7 @@
  */
 
 import { PrismaClient } from "@prisma/client";
+import { NON_MONEY_METHODS } from "../src/services/nonMoneyPayments";
 
 const prisma = new PrismaClient();
 
@@ -133,7 +134,8 @@ async function main() {
   }
 
   const orphans = payments.filter(isOrphan);
-  const orphanTotal = orphans.reduce((s, p) => s + (p.status === "paid" ? p.amount : 0), 0);
+  // Money only: a write-off or legacy discount row (src/services/nonMoneyPayments.ts) was never received.
+  const orphanTotal = orphans.reduce((s, p) => s + (p.status === "paid" && !NON_MONEY_METHODS.includes(p.method) ? p.amount : 0), 0);
   const unattached = payments.filter((p) => !p.estimateId).length;
 
   console.log("Summary:");

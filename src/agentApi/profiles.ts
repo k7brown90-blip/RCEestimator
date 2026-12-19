@@ -220,7 +220,8 @@ export const reportInvoiceSchema = z.object({
   payment_status: z.enum(["paid", "deposit_paid", "partial", "unpaid"]),
   customer_id: z.string(), customer_first_name: z.string().max(60).nullable(), job_id: z.string().nullable(), signed_at: day,
   billed_total: z.number(), deposit_due: z.number(), deposit_required: z.boolean(), financing_fee: z.number(),
-  total_paid: z.number(), balance: z.number(), last_paid_at: day,
+  // total_paid settles the balance and INCLUDES written_off (a write-off closes a balance but is not money): money paid = total_paid - written_off.
+  total_paid: z.number(), written_off: z.number(), balance: z.number(), last_paid_at: day,
   change_orders: z.array(z.object({ number: z.string().max(40), billed_total: z.number(), signed_at: day })),
 });
 export const reportInvoiceListSchema = z.object({ items: z.array(reportInvoiceSchema), truncated: z.boolean() });

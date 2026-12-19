@@ -252,7 +252,9 @@ async function main(): Promise<void> {
     });
     if (ests.length === 0) warn("no signed estimates on file");
     for (const e of ests) {
-      const paid = await prisma.payment.aggregate({ where: { estimateId: e.id, status: "paid" }, _sum: { amount: true } });
+      // MONEY paid: a write-off / legacy discount row closes a balance but was never received (src/services/nonMoneyPayments.ts).
+      const { MONEY_METHOD_WHERE } = await import("../src/services/nonMoneyPayments");
+      const paid = await prisma.payment.aggregate({ where: { estimateId: e.id, status: "paid", ...MONEY_METHOD_WHERE }, _sum: { amount: true } });
       const { paymentSummary } = await import("../src/services/stripePayments");
       const summary = await paymentSummary(prisma, e.id, "https://unused.invalid");
       const billed = summary?.billedTotal ?? e.total;

@@ -1678,6 +1678,10 @@ export type InvoiceSummary = {
   changeOrders?: { id: string; number: string; revision: number; title: string; billedTotal: number; signedAt: string | null }[];
   totalPaid: number;
   discountTotal: number;
+  /** WRITE-OFFS (2026-12-13): inside `totalPaid` (it closes the balance) but never money. Optional so an older server build parses. */
+  writtenOff?: number;
+  /** Paid up BECAUSE of a write-off: reads "Closed — written off", never "paid in full". */
+  closedByWriteOff?: boolean;
   collected: number;
   /** What is owed — the documents plus the financing fee when one is applied (2026-10-09). */
   balance: number;

@@ -2252,7 +2252,9 @@ healthRecordTechRouter.get("/visits/:visitId/payment-info", asyncHandler(async (
         billedTotal: summary.billedTotal,
         depositDue: summary.depositDue,
         depositPaid: summary.depositPaid,
-        totalPaid: summary.totalPaid,
+        // What the customer actually PAID: a balance the office wrote off (2026-12-13, services/writeOff.ts) closes the balance
+        // but was never money, and the tech never sees "write-off" — only an accurate "paid".
+        totalPaid: Math.round((summary.totalPaid - summary.writtenOff) * 100) / 100,
         balance: summary.balance,
         depositSatisfied: summary.depositSatisfied,
         paidInFull: summary.paidInFull,

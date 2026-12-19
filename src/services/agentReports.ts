@@ -26,6 +26,7 @@ import { EXCLUDE_TEST_ACCOUNT, EXCLUDE_TEST_CUSTOMER, EXCLUDE_TEST_PAYER } from 
 import { campaignFirstName } from "./emailCampaigns";
 import { INVOICE_DOC_SELECT, LIVE_SIGNED, invoiceRootId, type InvoiceDocRow } from "./invoiceGroup";
 import { invoiceMoneyOf, loadInvoiceMoneyInputs, type InvoicePaymentStatus } from "./invoiceMoney";
+import { MONEY_METHOD_WHERE } from "./nonMoneyPayments";
 import { NOT_A_LEAD_CALL_TYPES } from "./leadFunnel";
 
 export const REPORT_LIMIT_DEFAULT = 50;
@@ -162,7 +163,7 @@ export async function listVisits(
 export interface InvoiceRead {
   id: string; number: string; revision: number; status: string; payment_status: InvoicePaymentStatus;
   customer_id: string; customer_first_name: string | null; job_id: string | null; signed_at: string | null;
-  billed_total: number; deposit_due: number; deposit_required: boolean; financing_fee: number; total_paid: number; balance: number; last_paid_at: string | null;
+  billed_total: number; deposit_due: number; deposit_required: boolean; financing_fee: number; total_paid: number; written_off: number; balance: number; last_paid_at: string | null;
   change_orders: Array<{ number: string; billed_total: number; signed_at: string | null }>;
 }
 
@@ -173,12 +174,12 @@ async function invoiceReads(db: PrismaClient, roots: InvoiceDocRow[]): Promise<I
   if (roots.length === 0) return [];
   const inputs = await loadInvoiceMoneyInputs(db, roots.map((r) => r.id));
   return roots.map((root) => {
-    const { group, financingFee, totalPaid, owed, lastPaidAt, paymentStatus } = invoiceMoneyOf(root, inputs);
+    const { group, financingFee, totalPaid, writtenOff, owed, lastPaidAt, paymentStatus } = invoiceMoneyOf(root, inputs);
     return {
       id: root.id, number: root.number, revision: root.revision, status: root.status, payment_status: paymentStatus,
       customer_id: root.customerId, customer_first_name: campaignFirstName(root.customerName), job_id: root.jobVisitId ?? root.visitId ?? null,
       signed_at: iso(root.signedAt), billed_total: group.billedTotal, deposit_due: group.depositDue, deposit_required: group.depositRequired,
-      financing_fee: financingFee?.fee ?? 0, total_paid: totalPaid, balance: Math.round((owed - totalPaid) * 100) / 100, last_paid_at: iso(lastPaidAt),
+      financing_fee: financingFee?.fee ?? 0, total_paid: totalPaid, written_off: writtenOff, balance: Math.round((owed - totalPaid) * 100) / 100, last_paid_at: iso(lastPaidAt),
       change_orders: group.documents.filter((d) => d.kind === "change_order").map((d) => ({ number: d.number, billed_total: d.billedTotal, signed_at: iso(d.signedAt) })),
     };
   });
@@ -215,13 +216,17 @@ export interface PaymentRead {
   method: string; kind: string; status: string; payer: string; received_at: string | null; voided: boolean;
 }
 
-/** Payments received in the range (by their paid date), newest first. Never the check number, a note, a Stripe id or any financing detail. */
+/**
+ * Payments received in the range (by their paid date), newest first. Never the check number, a note, a Stripe id or any financing detail.
+ * Only MONEY: a write-off (and a legacy discount) closes a balance but was never received, so it is not listed here (nonMoneyPayments.ts);
+ * an invoice read carries its `written_off`.
+ */
 export async function listPayments(
   input: DayRange & { limit?: number }, db: PrismaClient = defaultPrisma,
 ): Promise<{ items: PaymentRead[]; truncated: boolean }> {
   const limit = limitOf(input.limit);
   const rows = await db.payment.findMany({
-    where: { AND: [EXCLUDE_TEST_PAYER, whenRange("paidAt", instantRange(input))] },
+    where: { AND: [EXCLUDE_TEST_PAYER, MONEY_METHOD_WHERE, whenRange("paidAt", instantRange(input))] },
     select: { id: true, estimateId: true, visitId: true, amount: true, refundedAmount: true, method: true, kind: true, status: true, payer: true, paidAt: true, voidedAt: true },
     orderBy: [{ paidAt: "desc" }, { id: "desc" }], take: limit + 1,
   });

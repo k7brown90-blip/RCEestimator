@@ -24,6 +24,8 @@ import { resolveRecipients, withCcText } from "./emailCc";
 import { photoAttachments, renderInvoicePdf } from "./issuedEstimateSend";
 import { renderReceiptReports } from "./receiptReports";
 import { PAYMENT_KIND_LABEL, PAYMENT_METHOD_LABEL } from "./paymentLabels";
+import { isNonMoneyMethod } from "./nonMoneyPayments";
+import { adjustmentRowHtml, isPaymentRow, moneyPaidOf } from "./writeOffDisplay";
 
 /**
  * What the invoice is made of (Kyle, 2026-09-20): the root estimate and every signed change
@@ -184,6 +186,8 @@ export async function sendPaymentReceiptEmail(
   const payment = await prisma.payment.findUnique({ where: { id: paymentId } });
   // No receipt for a voided row (2026-10-09, services/paymentVoid.ts) — it is not money received.
   if (!payment || payment.status !== "paid" || payment.voidedAt || !payment.estimateId) return;
+  // A write-off (2026-12-13) and a legacy discount are not money received: no receipt, however this is reached.
+  if (isNonMoneyMethod(payment.method)) return;
 
   const est = await prisma.issuedEstimate.findUnique({
     where: { id: payment.estimateId },
@@ -206,8 +210,10 @@ export async function sendPaymentReceiptEmail(
   // is the one document that says everything on the job is closed.
   const warrantyPayer = payment.payer === "warranty";
   if (warrantyPayer && !(summary.fullyPaid && summary.balance <= 0.01)) return;
-
-  const paidInFull = summary.paidInFull;
+  // A REAL payment on an invoice that also has a write-off is receipted like any other (review finding F2, 2026-12-13): the
+  // receipt shows the money paid, a neutral "Adjustment" line so the arithmetic adds up, and never says "paid in full"
+  // when the invoice was closed by a write-off.
+  const paidInFull = summary.paidInFull && !summary.closedByWriteOff;
   const firstName = est.customerName.trim().split(/\s+/)[0] || est.customerName;
   const dateStr = (payment.paidAt ?? payment.createdAt).toLocaleDateString("en-US", {
     timeZone: "America/Chicago", month: "long", day: "numeric", year: "numeric",
@@ -229,8 +235,9 @@ export async function sendPaymentReceiptEmail(
       <tr><td style="padding:4px 0;color:#666;">${summary.warrantyCovered > 0 ? "Your total" : "Invoice total"}</td><td style="text-align:right;">$${summary.billedTotal.toFixed(2)}</td></tr>
       ${depositDiscountRow(summary)}
       ${discountRows(summary)}
-      <tr><td style="padding:4px 0;color:#666;">Paid to date</td><td style="text-align:right;">$${summary.totalPaid.toFixed(2)}</td></tr>
-      <tr style="border-top:2px solid #1a5c2e;"><td style="padding:6px 0;font-weight:600;">${paidInFull ? "Balance" : escapeHtml(financedBalanceLabel(summary.financingFee) ?? "Remaining balance")}</td>
+      <tr><td style="padding:4px 0;color:#666;">Paid to date</td><td style="text-align:right;">$${moneyPaidOf(summary).toFixed(2)}</td></tr>
+      ${adjustmentRowHtml(summary.writtenOff)}
+      <tr style="border-top:2px solid #1a5c2e;"><td style="padding:6px 0;font-weight:600;">${paidInFull || summary.closedByWriteOff ? "Balance" : escapeHtml(financedBalanceLabel(summary.financingFee) ?? "Remaining balance")}</td>
         <td style="text-align:right;font-weight:700;">${paidInFull ? "PAID IN FULL" : `$${summary.balance.toFixed(2)}`}</td></tr>
     </table>
     ${paidInFull
@@ -301,6 +308,8 @@ export async function sendReceiptEmail(
 
   const summary = await paymentSummary(prisma, rootId, "https://unused.invalid");
   if (!summary) return { ok: false, reason: "Estimate not found." };
+  // The balance must be $0.00. A write-off may be part of how it got there (review finding F2, 2026-12-13): the receipt then
+  // says what was PAID plus a neutral Adjustment line, and never says "paid in full".
   if (!summary.paidInFull) {
     return { ok: false, reason: `A receipt can go once the invoice is paid in full. $${summary.balance.toFixed(2)} is still owing on Invoice ${summary.number}.` };
   }
@@ -330,11 +339,12 @@ export async function sendReceiptEmail(
 
   const note = (opts.message ?? "").trim();
   const firstName = est.customerName.trim().split(/\s+/)[0] || est.customerName;
+  const closedByWriteOff = summary.closedByWriteOff;
   const lastPaid = summary.payments
-    .filter((p) => p.status === "paid" && !p.voidedAt && p.paidAt)
+    .filter((p) => p.status === "paid" && !p.voidedAt && p.paidAt && isPaymentRow(p))
     .map((p) => p.paidAt as Date)
     .sort((a, b) => b.getTime() - a.getTime())[0];
-  const paidOn = lastPaid
+  const paidOn = lastPaid && !closedByWriteOff
     ? lastPaid.toLocaleDateString("en-US", { timeZone: "America/Chicago", month: "long", day: "numeric", year: "numeric" })
     : null;
   // Sent to someone other than the customer on file (the realtor): no first-name greeting meant for the homeowner.
@@ -342,7 +352,7 @@ export async function sendReceiptEmail(
   const extras = reports.attachments.length + photos.attachments.length;
   const bodyHtml = `
     <p style="font-size:15px;">${toOnFile ? `Hi ${escapeHtml(firstName)},` : "Hello,"}</p>
-    <p style="font-size:15px;">${toOnFile ? "This is your receipt for" : `This is the receipt for ${escapeHtml(est.customerName)}'s job${est.serviceAddress ? ` at ${escapeHtml(est.serviceAddress)}` : ""} —`} <strong>${escapeHtml(est.title)}</strong> — Invoice <strong>${escapeHtml(summary.number)}</strong> is <strong>paid in full</strong>${paidOn ? ` as of ${escapeHtml(paidOn)}` : ""}. Thank you.</p>
+    <p style="font-size:15px;">${toOnFile ? "This is your receipt for" : `This is the receipt for ${escapeHtml(est.customerName)}'s job${est.serviceAddress ? ` at ${escapeHtml(est.serviceAddress)}` : ""} —`} <strong>${escapeHtml(est.title)}</strong> — Invoice <strong>${escapeHtml(summary.number)}</strong> ${closedByWriteOff ? "has a balance of <strong>$0.00</strong>" : `is <strong>paid in full</strong>${paidOn ? ` as of ${escapeHtml(paidOn)}` : ""}`}. Thank you.</p>
     ${note ? `<p style="font-size:15px;">${noteHtml(note)}</p>` : ""}
     <table style="width:100%;font-size:15px;border-collapse:collapse;margin:12px 0;">
       ${est.serviceAddress ? `<tr><td style="padding:4px 0;color:#666;">Service address</td><td style="text-align:right;">${escapeHtml(est.serviceAddress)}</td></tr>` : ""}
@@ -350,8 +360,9 @@ export async function sendReceiptEmail(
       <tr><td style="padding:4px 0;color:#666;">${summary.warrantyCovered > 0 ? "Your total" : "Invoice total"}</td><td style="text-align:right;">$${summary.billedTotal.toFixed(2)}</td></tr>
       ${depositDiscountRow(summary)}
       ${discountRows(summary)}
-      <tr><td style="padding:4px 0;color:#666;">Paid to date</td><td style="text-align:right;">$${summary.totalPaid.toFixed(2)}</td></tr>
-      <tr style="border-top:2px solid #1a5c2e;"><td style="padding:6px 0;font-weight:600;">Balance</td><td style="text-align:right;font-weight:700;">PAID IN FULL</td></tr>
+      <tr><td style="padding:4px 0;color:#666;">Paid to date</td><td style="text-align:right;">$${moneyPaidOf(summary).toFixed(2)}</td></tr>
+      ${adjustmentRowHtml(summary.writtenOff)}
+      <tr style="border-top:2px solid #1a5c2e;"><td style="padding:6px 0;font-weight:600;">Balance</td><td style="text-align:right;font-weight:700;">${closedByWriteOff ? "$0.00" : "PAID IN FULL"}</td></tr>
     </table>
     <p style="font-size:14px;">The itemized invoice is attached${extras > 0 ? `, along with ${reports.attachments.length > 0 ? `${reports.attachments.length} report${reports.attachments.length === 1 ? "" : "s"}` : ""}${reports.attachments.length > 0 && photos.attachments.length > 0 ? " and " : ""}${photos.attachments.length > 0 ? `${photos.attachments.length} photo${photos.attachments.length === 1 ? "" : "s"}` : ""}` : ""}. Keep this with your records.</p>
     <p style="font-size:14px;">Thank you,<br>Red Cedar Electric LLC</p>`;
@@ -363,8 +374,8 @@ export async function sendReceiptEmail(
     issuedEstimateId: rootId,
     to,
     ...(cc.length > 0 ? { cc } : {}),
-    subject: `Paid in full — receipt for Invoice ${summary.number}`,
-    headline: "Paid in full — thank you",
+    subject: closedByWriteOff ? `Receipt for Invoice ${summary.number}` : `Paid in full — receipt for Invoice ${summary.number}`,
+    headline: closedByWriteOff ? "Receipt — thank you" : "Paid in full — thank you",
     bodyHtml,
     attachments: [
       { filename: `invoice-${est.number}.pdf`, content: invoicePdf, contentType: "application/pdf" },
@@ -379,7 +390,7 @@ export async function sendReceiptEmail(
       estimateId: rootId,
       type: "receipt_sent",
       actor: opts.sentBy,
-      detail: `Paid-in-full receipt emailed to ${withCcText(to, cc)} (${reports.attachments.length} report${reports.attachments.length === 1 ? "" : "s"}, ${photos.attachments.length} photo${photos.attachments.length === 1 ? "" : "s"})`,
+      detail: `${closedByWriteOff ? "Receipt" : "Paid-in-full receipt"} emailed to ${withCcText(to, cc)} (${reports.attachments.length} report${reports.attachments.length === 1 ? "" : "s"}, ${photos.attachments.length} photo${photos.attachments.length === 1 ? "" : "s"})`,
     },
   });
   logSystemEvent("info", "stripe", `Paid-in-full receipt emailed to ${withCcText(to, cc)} on ${summary.number}`, {

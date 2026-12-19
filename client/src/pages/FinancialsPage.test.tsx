@@ -372,3 +372,71 @@ describe("FinancialsPage — Balances strip names the shared account (Kyle, 2026
     expect(screen.queryByText(/^Truck 1 /)).not.toBeInTheDocument();
   });
 });
+
+describe("FinancialsPage — write-offs (Grok team request, 2026-12-13)", () => {
+  it("shows 'Written off this month' and 'Written off this year' — beside the P&L, apart from Collected", async () => {
+    mockEverything();
+    vi.spyOn(api, "financialsSummary").mockResolvedValue({ ...summary, writtenOff: { thisMonth: 4.87, thisYear: 19.5 } });
+
+    renderWithProviders(<FinancialsPage />);
+
+    const month = (await screen.findByText("Written off this month")).parentElement!;
+    expect(within(month).getByText("$4.87")).toBeInTheDocument();
+    const year = screen.getByText("Written off this year").parentElement!;
+    expect(within(year).getByText("$19.50")).toBeInTheDocument();
+    // Collected is untouched: the P&L total still reads the summary's own collected.
+    expect(await screen.findAllByText("$4,100.00")).toHaveLength(2);
+  });
+
+  it("a PAST year shows no 'Written off this month' tile (there is no this month in it) - just the year's total, named by its year (review finding F6)", async () => {
+    mockEverything();
+    vi.spyOn(api, "financialsSummary").mockResolvedValue({ ...summary, year: 2025, writtenOff: { thisMonth: null, thisYear: 12.5 } });
+
+    renderWithProviders(<FinancialsPage />);
+
+    const tile = (await screen.findByText("Written off in 2025")).parentElement!;
+    expect(within(tile).getByText("$12.50")).toBeInTheDocument();
+    expect(screen.queryByText("Written off this month")).not.toBeInTheDocument();
+    expect(screen.queryByText("Written off this year")).not.toBeInTheDocument();
+  });
+
+  it("an invoice closed by a write-off reads 'Closed — written off' on its row, never 'paid in full'", async () => {
+    mockEverything([
+      invoice({
+        id: "inv-wo", number: "2026-1125", title: "Outlet repair", billedTotal: 82.89, totalPaid: 82.89, balance: 0, collected: 78.02,
+        paymentStatus: "paid", writtenOff: 4.87, closedByWriteOff: true, lastPaidAt: "2026-10-31T17:00:00.000Z",
+      }),
+    ]);
+
+    renderWithProviders(<FinancialsPage />);
+
+    const card = within((await screen.findByText("Payments received & invoices")).closest("section")!);
+    fireEvent.change(card.getByPlaceholderText(/Search account by name/), { target: { value: "Jane" } });
+    fireEvent.click(await card.findByRole("button", { name: /Jane Homeowner/ }));
+    fireEvent.click(await card.findByRole("button", { name: /12 Main St/ }));
+    fireEvent.click(await card.findByRole("button", { name: /No job opened yet/ }));
+
+    const row = await card.findByRole("button", { name: /Outlet repair/ });
+    expect(within(row).getByText("Closed — written off")).toBeInTheDocument();
+    expect(within(row).getByText("written off $4.87")).toBeInTheDocument();
+    expect(within(row).queryByText("paid in full")).not.toBeInTheDocument();
+  });
+
+  it("the payment ledger lists a write-off as its own 'Write-off' row, muted, with 'Reverse…' on it", async () => {
+    mockEverything();
+    vi.spyOn(api, "paymentsList").mockResolvedValue([
+      {
+        id: "wo-1", amount: 4.87, method: "write_off", status: "paid", note: null, paidAt: "2026-12-13T18:00:00.000Z", createdAt: "2026-12-13T18:00:00.000Z",
+        payer: "customer", writeOffReason: "Small balance", writeOffBy: "Kyle", voidedAt: null,
+      },
+    ]);
+
+    renderWithProviders(<FinancialsPage />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /payment ledger \(1\)/ }));
+    expect(await screen.findByText("Write-off")).toBeInTheDocument();
+    expect(screen.getByText(/Written off \$4\.87 · Small balance · .* · by Kyle/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Reverse…" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Void…" })).not.toBeInTheDocument();
+  });
+});

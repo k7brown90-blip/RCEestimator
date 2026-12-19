@@ -26,6 +26,9 @@ import {
   resolveAnalyticsRange,
 } from "./services/crmAnalytics";
 import { collectedByCustomer, lifetimeCollectedFor } from "./services/lifetimeCollected";
+import { isNonMoneyMethod, MONEY_METHOD_WHERE } from "./services/nonMoneyPayments";
+import { moneyPaidOf } from "./services/writeOffDisplay";
+import { WRITE_OFF_METHOD } from "../shared/writeOff";
 import { normalizeLeadPlatform, platformFromAttribution } from "../shared/leadPlatform";
 import { pinAuthMiddleware, handlePinLogin, handleAdminLogin, handleSessionRefresh, handleAuthSession } from "./middleware/pinAuth";
 import { adminLoginRouter } from "./routes/adminLogin";
@@ -2901,7 +2904,8 @@ app.post("/issued-estimates/:id/void", asyncHandler(async (req, res) => {
       // A voided payment (2026-10-09) was never money — nothing to refund by hand. A card
       // payment already refunded in Stripe (status "refunded", ruling 7) is not listed either;
       // a partly refunded one lists what is still held.
-      where: { estimateId: est.id, status: "paid", voidedAt: null },
+      // A write-off (2026-12-13) was never received either: there is nothing to give back.
+      where: { estimateId: est.id, status: "paid", voidedAt: null, ...MONEY_METHOD_WHERE },
       select: { id: true, amount: true, method: true, kind: true, paidAt: true, refundedAmount: true },
       orderBy: { paidAt: "asc" },
     }).then((rows) => rows.map((p) => ({ id: p.id, amount: collectedOf(p), method: p.method, kind: p.kind, paidAt: p.paidAt })).filter((p) => p.amount > 0.009)),
@@ -3233,7 +3237,9 @@ async function invoiceAppendixFor(estimateId: string) {
     number: summary.number,
     documents: summary.documents.map((d) => ({ number: d.number, title: d.title, kind: d.kind, billedTotal: d.billedTotal, signedAt: d.signedAt })),
     billedTotal: summary.billedTotal,
-    totalPaid: summary.totalPaid,
+    // MONEY paid only; a write-off prints as the neutral "Adjustment" line (services/writeOffDisplay.ts).
+    totalPaid: moneyPaidOf(summary),
+    writtenOff: summary.writtenOff,
     balance: summary.balance,
     financingFee: summary.financingFee ? { planNumber: summary.financingFee.planNumber, fee: summary.financingFee.fee, depositDiscount: summary.financingFee.depositDiscount, locked: summary.financingFee.locked, drifted: summary.financingFee.drifted } : null,
   };
@@ -4701,7 +4707,8 @@ app.get("/jobs", asyncHandler(async (req, res) => {
     // The homeowner's money only (Kyle, 2026-09-10): a warranty company's check
     // is against the covered amount and never opens the homeowner's deposit gate.
     // A voided row (2026-10-09, services/paymentVoid.ts) opens nothing either.
-    where: { estimateId: { in: signedEstIds }, status: "paid", payer: { not: "warranty" }, voidedAt: null },
+    // A write-off (2026-12-13) is not money: it never opens the deposit gate (paymentSummary reads it the same way).
+    where: { estimateId: { in: signedEstIds }, status: "paid", payer: { not: "warranty" }, voidedAt: null, method: { not: WRITE_OFF_METHOD } },
     select: { estimateId: true, amount: true, refundedAmount: true },
   });
   const paidByEstimate = new Map<string, number>();
@@ -5252,7 +5259,7 @@ app.get("/invoices", asyncHandler(async (_req, res) => {
     // orders — a home-warranty credit (Kyle, 2026-09-09) is already off each document.
     // Two payers, two ledgers (Kyle, 2026-09-10): totalPaid / balance / paymentStatus are the HOMEOWNER's; the warranty company's money sits
     // on its own lines below. What is OWED is the documents plus the financing fee (Kyle, 2026-10-08). All of it is services/invoiceMoney.ts.
-    const { group, split, financingFee, owed, totalPaid, lastPaidAt, paymentStatus } = invoiceMoneyOf(est as unknown as InvoiceDocRow, moneyInputs);
+    const { group, split, financingFee, owed, totalPaid, writtenOff, closedByWriteOff, lastPaidAt, paymentStatus } = invoiceMoneyOf(est as unknown as InvoiceDocRow, moneyInputs);
     const billedTotal = group.billedTotal;
     const rootCoverage = warrantyCoverageOf(money);
     const coverage = group.warrantyCovered > 0
@@ -5260,6 +5267,8 @@ app.get("/invoices", asyncHandler(async (_req, res) => {
       : null;
     const rows = split.customer;
     const discountTotal = round2(rows.filter((r) => r.method === "discount").reduce((s, r) => s + r.amount, 0));
+    // Everything that closes a balance without being money (services/nonMoneyPayments.ts: discount rows AND write-offs) — one list, so collected cannot drift from the readers that share it.
+    const nonMoneyTotal = round2(rows.filter((r) => isNonMoneyMethod(r.method)).reduce((s, r) => s + r.amount, 0));
     const depositDue = group.depositDue;
     const warrantyPaid = coverage ? split.warrantyPaid : 0;
     const warrantyBalance = coverage ? round2(coverage.applied - warrantyPaid) : 0;
@@ -5316,12 +5325,16 @@ app.get("/invoices", asyncHandler(async (_req, res) => {
       })),
       totalPaid,
       discountTotal,
+      // WRITE-OFFS (2026-12-13; services/writeOff.ts): inside `totalPaid` (it closes the balance) but never money - collected below leaves it out.
+      writtenOff,
+      // Paid up BECAUSE of a write-off: the row reads "Closed — written off", never "paid in full".
+      closedByWriteOff,
       // Collected is MONEY from either payer (Kyle, 2026-09-10: "money is money") — the
       // homeowner's real cash plus whatever the warranty company has paid. This is the SAME rule
-      // as services/lifetimeCollected.ts (paid, method != "discount", either payer), stated per
+      // as services/lifetimeCollected.ts (paid, method not in NON_MONEY_METHODS, either payer), stated per
       // invoice rather than per account: `totalPaid` above is a SETTLEMENT figure and keeps the
-      // legacy 3% "discount" rows in, because those rows are what closed those invoices.
-      collected: round2(totalPaid - discountTotal + warrantyPaid),
+      // legacy 3% "discount" rows and write-offs in, because those rows are what closed those invoices.
+      collected: round2(totalPaid - nonMoneyTotal + warrantyPaid),
       balance: round2(owed - totalPaid),
       // The financing fee on this invoice (services/financingFee.ts) — its own line beside the
       // balance, which already includes it. Null when the balance is not going through Synchrony.

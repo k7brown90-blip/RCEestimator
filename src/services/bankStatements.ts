@@ -64,6 +64,7 @@ import { prisma } from "../lib/prisma";
 import { logSystemEvent } from "./systemEvents";
 import { adjacentMonthKeys, billMonthsInYear, cents, monthKeyOf, nameTokens } from "./companyBills";
 import { EXCLUDE_TEST_JOB, EXCLUDE_TEST_PAYER } from "./accountSpine";
+import { NON_MONEY_METHODS } from "./nonMoneyPayments";
 
 // ─── Vocabulary ──────────────────────────────────────────────────────────────
 
@@ -450,7 +451,7 @@ export async function loadClassifyContext(db: PrismaClient | Prisma.TransactionC
     db.payment.findMany({
       where: {
         // A voided payment (2026-10-09, services/paymentVoid.ts) never matches a bank deposit.
-        status: "paid", voidedAt: null, method: { notIn: ["stripe", "discount"] }, paidAt: { gte: new Date(from.getTime() - pad), lt: new Date(to.getTime() + pad) },
+        status: "paid", voidedAt: null, method: { notIn: ["stripe", ...NON_MONEY_METHODS] }, paidAt: { gte: new Date(from.getTime() - pad), lt: new Date(to.getTime() + pad) },
         ...EXCLUDE_TEST_PAYER,
       },
       select: { id: true, amount: true, paidAt: true, method: true, financingNet: true, customer: { select: { name: true } } },

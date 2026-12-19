@@ -39,6 +39,8 @@ import type { PaymentInfo } from "../lib/api";
 import { WarrantyClaimTracker } from "./WarrantyCoveragePanel";
 import { RefundedPaymentNote, VoidPaymentButton, VoidedPaymentNote } from "./VoidPaymentButton";
 import { FINANCING_IN_PROGRESS, financingInProgress, SynchronyFinancing } from "./SynchronyFinancing";
+import { WriteOffBalance, writeOffRowText } from "./WriteOffBalance";
+import { CLOSED_WRITTEN_OFF_LABEL, WRITE_OFF_METHOD } from "../../../shared/writeOff";
 import { GOOGLE_REVIEW_URL } from "../../../shared/reviewRequestUrl";
 import { FINANCING_NO_DEPOSIT_CHOSEN } from "../../../shared/financingDisplay";
 import { REVIEW_BLOCK_SENTENCES } from "../../../shared/reviewRequestBlock";
@@ -53,6 +55,9 @@ const RECEIPT_NOT_YET = "A receipt can go once the invoice is paid in full.";
  * shown greyed with the reason. Always about the ROOT invoice (`info` is the root's payment info).
  */
 export function receiptOffer(info: PaymentInfo): EmailKindOffer {
+  // A balance written off was not PAID, so a receipt over it never says "paid in full" (2026-12-13) - but a receipt for the money
+  // really paid is fine (review finding F2): it shows what was paid plus a neutral Adjustment line.
+  if (info.closedByWriteOff) return { kind: "receipt", label: `Receipt — Invoice ${info.number}` };
   return info.paidInFull
     ? { kind: "receipt", label: `Receipt — Invoice ${info.number} paid in full` }
     : { kind: "receipt", label: `Receipt — Invoice ${info.number}`, blocked: RECEIPT_NOT_YET };
@@ -188,6 +193,9 @@ export function PaymentPanel({ jobId, estimateId, emailPanel = true, emailThread
   if (!info) return null;
 
   const depositRemaining = Math.max(0, info.depositDue - info.depositPaid);
+  // What the customer actually PAID: totalPaid is a settlement figure that includes a write-off (2026-12-13), which is never money.
+  const writtenOff = info.writtenOff ?? 0;
+  const paidMoney = Math.round((info.totalPaid - writtenOff) * 100) / 100;
   /*
     FINANCING IN PROGRESS (Kyle, 2026-10-08; SynchronyFinancing.tsx). While a financing fee is on
     the invoice AND NOT YET PAID the balance carries it and ONLY the Synchrony payment may close
@@ -210,7 +218,10 @@ export function PaymentPanel({ jobId, estimateId, emailPanel = true, emailThread
     <article className="card rounded-2xl border border-rce-border/70 p-5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-lg font-semibold">Take payment — Invoice {info.number}</h2>
-        {info.paidInFull ? (
+        {info.closedByWriteOff ? (
+          // Paid up BECAUSE a balance was written off: never "Paid in full", and not green — nothing was collected for it (2026-12-13).
+          <span className="rounded bg-slate-200 px-2 py-0.5 text-xs font-semibold uppercase text-slate-700">{CLOSED_WRITTEN_OFF_LABEL}</span>
+        ) : info.paidInFull ? (
           <span className="rounded bg-green-100 px-2 py-0.5 text-xs font-semibold uppercase text-green-800">Paid in full</span>
         ) : !info.depositRequired ? (
           <span className="rounded bg-rce-accentBg px-2 py-0.5 text-xs font-semibold uppercase text-rce-accentDark">No deposit</span>
@@ -244,7 +255,8 @@ export function PaymentPanel({ jobId, estimateId, emailPanel = true, emailThread
         <div className="mt-1 text-sm text-rce-muted">
           <p>
             <span className="font-medium text-rce-soft">Homeowner:</span> billed {money(info.billedTotal)} · {info.depositRequired ? `Deposit (⅓) ${money(info.depositDue)}` : "no deposit"}
-            {info.totalPaid > 0 && ` · paid ${money(info.totalPaid)}`}
+            {paidMoney > 0 && ` · paid ${money(paidMoney)}`}
+            {writtenOff > 0 && ` · written off ${money(writtenOff)}`}
             {" · "}balance <b>{money(info.balance)}</b>
           </p>
           <p className="text-xs text-green-700">
@@ -257,7 +269,8 @@ export function PaymentPanel({ jobId, estimateId, emailPanel = true, emailThread
       ) : (
         <p className="mt-1 text-sm text-rce-muted">
           Total {money(info.billedTotal)} · {info.depositRequired ? `Deposit (⅓) ${money(info.depositDue)}` : "no deposit"}
-          {info.totalPaid > 0 && ` · Paid ${money(info.totalPaid)}`}
+          {paidMoney > 0 && ` · Paid ${money(paidMoney)}`}
+          {writtenOff > 0 && ` · Written off ${money(writtenOff)}`}
           {" · "}Balance <b>{money(info.balance)}</b>
         </p>
       )}
@@ -339,6 +352,12 @@ export function PaymentPanel({ jobId, estimateId, emailPanel = true, emailThread
           </>
         )}
       </div>
+
+      {/*
+        WRITE OFF BALANCE (Grok team request, 2026-12-13): the button and its form live HERE, with the other ways a balance closes.
+        Shown only while a balance is owing and no financing fee is in progress; greyed with the reason without the power.
+      */}
+      <WriteOffBalance info={info} queryKey={queryKey} />
 
       {/*
         THE ONE EMAIL CONTROL (Kyle, 2026-10-27) - see the header. Click path from the Dashboard:
@@ -432,6 +451,12 @@ export function PaymentPanel({ jobId, estimateId, emailPanel = true, emailThread
         <ul className="mt-3 space-y-1 text-xs text-rce-muted">
           {info.payments.map((p) => (
             <li key={p.id} className="flex flex-wrap items-center gap-2">
+              {p.method === WRITE_OFF_METHOD ? (
+                /* A WRITE-OFF (2026-12-13): its own row, muted and italic — never green, never "paid". Its exit reads "Reverse…". */
+                <span className={`italic text-slate-500${p.voidedAt ? " line-through" : ""}`} data-testid="write-off-row">
+                  {writeOffRowText(p)}
+                </span>
+              ) : (
               <span className={p.voidedAt ? "line-through" : undefined}>
                 {money(p.amount)} · {p.method} · {p.payer === "warranty" ? `${info.warranty?.claim.company ?? "warranty company"}` : p.kind}
                 {p.checkNumber ? ` · check #${p.checkNumber}` : ""}
@@ -441,7 +466,8 @@ export function PaymentPanel({ jobId, estimateId, emailPanel = true, emailThread
                 {p.method === "synchrony" && p.financingNet != null ? ` · net funded ${money(p.financingNet)} (Synchrony's cut ${money(p.financingCut ?? 0)})` : ""}
                 {p.paidAt ? ` · ${new Date(p.paidAt).toLocaleDateString()}` : ""} · {p.status}
               </span>
-              <VoidedPaymentNote voidedAt={p.voidedAt} voidReason={p.voidReason} />
+              )}
+              <VoidedPaymentNote voidedAt={p.voidedAt} voidReason={p.voidReason} writeOff={p.method === WRITE_OFF_METHOD} />
               {/* A card refund made in Stripe, recorded by the webhook (Kyle, 2026-10-09, ruling 7):
                   "Refunded $X on <date>" on the row. No button — the refund is MADE in Stripe. */}
               <RefundedPaymentNote payment={p} />
