@@ -26,7 +26,7 @@ import {
   resolveAnalyticsRange,
 } from "./services/crmAnalytics";
 import { collectedByCustomer, lifetimeCollectedFor } from "./services/lifetimeCollected";
-import { normalizeLeadPlatform } from "../shared/leadPlatform";
+import { normalizeLeadPlatform, platformFromAttribution } from "../shared/leadPlatform";
 import { pinAuthMiddleware, handlePinLogin, handleAdminLogin, handleSessionRefresh, handleAuthSession } from "./middleware/pinAuth";
 import { adminLoginRouter } from "./routes/adminLogin";
 import { agentKeysRouter } from "./routes/agentKeys";
@@ -524,13 +524,11 @@ app.post("/leads", asyncHandler(async (req, res) => {
   const utmMedium = cleanAttribution(body.utmMedium, 200);
   const utmCampaign = cleanAttribution(body.utmCampaign, 200);
   const gclid = cleanAttribution(body.gclid, 512);
-  // No platform sent, but the lead carries a Google click id or utm_source=google -> it is a Google
-  // lead, so the drawer reads "web · google", not "web · unknown". A platform that WAS sent is never
-  // overridden ("sent" = non-blank; a blank one is no platform at all).
+  // No platform sent, but the tracking names one (a Google click id or utm_source=google -> google;
+  // utm_source=x -> x, 2026-12-13) -> the drawer reads "web · google" / "web · x", not "web · unknown".
+  // A platform that WAS sent is never overridden ("sent" = non-blank; a blank one is no platform at all).
   const platformSent = typeof body.platform === "string" ? body.platform.trim() !== "" : body.platform != null;
-  const platform = !platformSent && (gclid || utmSource?.toLowerCase() === "google")
-    ? "google"
-    : normalizeLeadPlatform(body.platform);
+  const platform = platformSent ? normalizeLeadPlatform(body.platform) : platformFromAttribution(utmSource, gclid);
   if (body.platform && !platform) {
     logSystemEvent("warn", "leads", `Intake sent an unrecognised platform "${String(body.platform)}" — stored as unknown`, {
       route: "POST /leads", name: body.name.trim(), source: body.source ?? "email",

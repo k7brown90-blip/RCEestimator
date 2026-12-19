@@ -1622,7 +1622,7 @@ model Lead {
   phone             String?
   source            String                   @default("email") // email | phone | web | manual | referral | savannah_text | retention
   // WHICH PLATFORM sent the lead (Kyle, 2026-09-20, the four-phase funnel) — google | yelp |
-  // nextdoor | angi | referral | repeat_customer | other, ONE definition in shared/leadPlatform.ts.
+  // nextdoor | angi | x | referral | repeat_customer | other (x added 2026-12-13), ONE definition in shared/leadPlatform.ts.
   // Separate from `source` on purpose: source is the CHANNEL (how it arrived) and keeps its
   // history; platform is WHO SENT IT, the thing the marketing spend goes to. Tagged at intake
   // (web form where known, Kyle or Savannah on a phone lead), carried onto the Customer at

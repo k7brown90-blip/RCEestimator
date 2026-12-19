@@ -301,6 +301,15 @@ describe("chat start carries Google Ads attribution", () => {
     expect(other.utmSource).toBe("newsletter");
   });
 
+  it("utm_source=x with no gclid makes the chat and its Lead X (2026-12-13); a gclid alongside still makes it google", async () => {
+    const res = await startWith({ utmSource: "x", utmMedium: "social", utmCampaign: "pinned_post" });
+    const chat = await leadFromChat(res.body.token);
+    expect(chat).toMatchObject({ platform: "x" });
+    expect(chat.lead).toMatchObject({ platform: "x", utmSource: "x", utmMedium: "social", utmCampaign: "pinned_post", gclid: null });
+    const both = await startWith({ utmSource: "x", gclid: "abc123" });
+    expect((await prisma.bookingChat.findUniqueOrThrow({ where: { token: both.body.token } })).platform).toBe("google");
+  });
+
   it("a ?src= still decides the platform even when a gclid is present; the tracking fields are kept", async () => {
     const res = await startWith({ src: "nextdoor", gclid: "abc123", utmSource: "google" });
     const chat = await prisma.bookingChat.findUniqueOrThrow({ where: { token: res.body.token } });
@@ -372,6 +381,14 @@ describe("a message fills ad tracking on a chat that started without it", () => 
     const { chat } = await leadFromMessage(started.body.token, { gclid: "abc123" }, "615-555-0183");
     expect(chat.platform).toBe("nextdoor");
     expect(chat.lead).toMatchObject({ platform: "nextdoor", gclid: "abc123" });
+  });
+
+  it("utm_source=x on a message (no gclid) makes a bare chat and its Lead X, with all three UTMs", async () => {
+    const started = await start();
+    const { chat } = await leadFromMessage(started.body.token,
+      { utmSource: "x", utmMedium: "social", utmCampaign: "pinned_post" }, "615-555-0185");
+    expect(chat).toMatchObject({ platform: "x", utmSource: "x", utmMedium: "social", utmCampaign: "pinned_post", gclid: null });
+    expect(chat.lead).toMatchObject({ platform: "x", utmSource: "x", utmMedium: "social", utmCampaign: "pinned_post", gclid: null });
   });
 
   it("junk tracking on a message never causes a 400 and stores nothing", async () => {

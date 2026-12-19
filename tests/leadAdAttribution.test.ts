@@ -115,3 +115,33 @@ describe("POST /leads: platform falls back to google from the ad attribution", (
     expect(res.body.source).toBe("web");
   });
 });
+
+// X profile work order (2026-12-13): a lead from an X post (utm_source=x, no gclid) reads "web · x".
+describe("POST /leads: platform falls back to x from the ad attribution", () => {
+  it("utm_source=x with no gclid and no platform sent makes the lead an X lead, keeping all three UTMs", async () => {
+    const res = await post({ utmSource: "x", utmMedium: "social", utmCampaign: "pinned_post" }).expect(201);
+    expect(res.body).toMatchObject({ platform: "x", utmSource: "x", utmMedium: "social", utmCampaign: "pinned_post", gclid: null });
+  });
+
+  it("utm_source=Twitter (any case) is X too", async () => {
+    const res = await post({ utmSource: "Twitter", utmMedium: "social" }).expect(201);
+    expect(res.body.platform).toBe("x");
+  });
+
+  it("a gclid still wins: utm_source=x WITH a Google click id is a Google lead", async () => {
+    const res = await post({ utmSource: "x", gclid: "Cj0KCQiA-both" }).expect(201);
+    expect(res.body.platform).toBe("google");
+  });
+
+  it("a platform that WAS sent is never overridden by utm_source=x", async () => {
+    const res = await post({ platform: "nextdoor", utmSource: "x" }).expect(201);
+    expect(res.body.platform).toBe("nextdoor");
+  });
+
+  it("a source merely starting with x is not X", async () => {
+    const res = await post({ utmSource: "xfinity" }).expect(201);
+    expect(res.body.platform).toBeNull();
+    const sent = await post({ platform: "xfinity" }).expect(201);
+    expect(sent.body.platform).toBeNull();
+  });
+});

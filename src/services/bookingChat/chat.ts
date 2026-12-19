@@ -12,7 +12,7 @@
 import crypto from "node:crypto";
 import { prisma } from "../../lib/prisma";
 import { parseJsonArray } from "../../lib/json";
-import { normalizeLeadPlatform } from "../../../shared/leadPlatform";
+import { normalizeLeadPlatform, platformFromAttribution } from "../../../shared/leadPlatform";
 import { logSystemEvent } from "../systemEvents";
 import { buildInstructions, BOOKING_CHAT_GREETING, type WorkOrderState } from "./prompt";
 import { BOOKING_CHAT_TOOLS, runTool, type ToolContext } from "./tools";
@@ -153,9 +153,10 @@ export async function startChat(input: {
   const src = input.src?.trim().slice(0, 100) || null;
   const utmSource = input.utmSource ?? null;
   const gclid = input.gclid ?? null;
-  // A ?src= keeps deciding the platform exactly as before. With no src, a Google click id or utm_source=google
-  // makes it a Google lead (same rule as POST /leads), so the Lead reads "web · google", not "web · unknown".
-  const platform = src ? platformFromSrc(src) : gclid || utmSource?.toLowerCase() === "google" ? "google" : null;
+  // A ?src= keeps deciding the platform exactly as before. With no src, the tracking decides it by the same rule
+  // as POST /leads (platformFromAttribution: gclid / utm_source=google -> google, utm_source=x -> x), so the Lead
+  // reads "web · google" or "web · x", not "web · unknown".
+  const platform = src ? platformFromSrc(src) : platformFromAttribution(utmSource, gclid);
   const token = crypto.randomBytes(32).toString("base64url");
   await prisma.bookingChat.create({
     data: {
@@ -228,7 +229,7 @@ async function runMessage(
   const chatHasAttribution = Boolean(chat.utmSource || chat.utmMedium || chat.utmCampaign || chat.gclid);
   const messageHasAttribution = Boolean(msgUtmSource || attribution?.utmMedium || attribution?.utmCampaign || msgGclid);
   if (!chatHasAttribution && messageHasAttribution) {
-    const isGoogle = Boolean(msgGclid) || msgUtmSource?.toLowerCase() === "google";
+    const derivedPlatform = platformFromAttribution(msgUtmSource, msgGclid);
     await prisma.bookingChat.update({
       where: { id: chatId },
       data: {
@@ -236,7 +237,7 @@ async function runMessage(
         utmMedium: attribution?.utmMedium ?? null,
         utmCampaign: attribution?.utmCampaign ?? null,
         gclid: msgGclid,
-        ...(chat.platform === null && isGoogle ? { platform: "google" } : {}),
+        ...(chat.platform === null && derivedPlatform ? { platform: derivedPlatform } : {}),
       },
     });
   }
