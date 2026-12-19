@@ -1741,6 +1741,13 @@ model BookingChat {
   utmMedium       String?
   utmCampaign     String?
   gclid           String?
+  // MORE AD ATTRIBUTION (2026-12-19, plan booking-chat-ad-attribution): the same five extra fields the Lead carries (gbraid / wbraid count like a gclid
+  // for the platform, utm_content = ad group, landing page, page the chat was on); copied onto the Lead the chat creates.
+  wbraid          String?
+  gbraid          String?
+  utmContent      String?
+  landingPage     String?
+  currentPage     String?
   priority        Boolean   @default(false)
   priorityQuote   String? // the customer's exact words
   // Customer-provided text recorded as written, NOT numbers.

@@ -400,6 +400,68 @@ describe("a message fills ad tracking on a chat that started without it", () => 
   });
 });
 
+// MORE AD ATTRIBUTION (2026-12-19, plan booking-chat-ad-attribution): wbraid, gbraid, utm_content, landing page and
+// current page ride the same doors as the original four; gbraid / wbraid count like a gclid for the platform.
+describe("chat carries the five extra ad fields", () => {
+  const extra = { wbraid: "WB-test-wbraid", gbraid: "GB-test-gbraid", utmContent: "ad-group-7", landingPage: "/panel-upgrade", currentPage: "/services/ev-chargers" };
+
+  it("start with only a gbraid (utm_source gbp) makes the chat google and the Lead has all nine fields", async () => {
+    const res = await startWith({ utmSource: "gbp", utmMedium: "cpc", utmCampaign: "nine", gbraid: "GB-only", wbraid: extra.wbraid, utmContent: extra.utmContent, landingPage: extra.landingPage, currentPage: extra.currentPage });
+    expect(res.status).toBe(201);
+    const early = await prisma.bookingChat.findUniqueOrThrow({ where: { token: res.body.token } });
+    expect(early).toMatchObject({ platform: "google", gclid: null, gbraid: "GB-only", wbraid: extra.wbraid, utmContent: "ad-group-7", landingPage: "/panel-upgrade", currentPage: "/services/ev-chargers" });
+
+    const chat = await leadFromChat(res.body.token, "615-555-0191");
+    expect(chat.lead).toMatchObject({
+      platform: "google", utmSource: "gbp", utmMedium: "cpc", utmCampaign: "nine", gclid: null,
+      gbraid: "GB-only", wbraid: extra.wbraid, utmContent: "ad-group-7", landingPage: "/panel-upgrade", currentPage: "/services/ev-chargers",
+    });
+  });
+
+  it("a wbraid alone makes the chat google; junk and over-long values never cause a 400", async () => {
+    const w = await startWith({ wbraid: "WB-alone" });
+    expect((await prisma.bookingChat.findUniqueOrThrow({ where: { token: w.body.token } })).platform).toBe("google");
+    const junk = await startWith({ wbraid: 1, gbraid: { a: 1 }, utmContent: ["x"], landingPage: true, currentPage: 5 });
+    expect(junk.status).toBe(201);
+    const j = await prisma.bookingChat.findUniqueOrThrow({ where: { token: junk.body.token } });
+    expect([j.wbraid, j.gbraid, j.utmContent, j.landingPage, j.currentPage, j.platform]).toEqual([null, null, null, null, null, null]);
+    const long = await startWith({ wbraid: "w".repeat(900), utmContent: "u".repeat(300), landingPage: "/" + "l".repeat(700), currentPage: "/" + "c".repeat(700) });
+    expect(long.status).toBe(201);
+    const l = await prisma.bookingChat.findUniqueOrThrow({ where: { token: long.body.token } });
+    expect(l.wbraid).toBe("w".repeat(512));
+    expect(l.utmContent).toBe("u".repeat(200));
+    expect(l.landingPage).toHaveLength(500);
+    expect(l.currentPage).toHaveLength(500);
+  });
+
+  it("a resumed chat takes the five fields from a message once, and a second message never overwrites them", async () => {
+    const started = await start();
+    const first = await send(started.body.token, "Hello", extra);
+    expect(first.status).toBe(200);
+    const filled = await prisma.bookingChat.findUniqueOrThrow({ where: { token: started.body.token } });
+    expect(filled).toMatchObject({ platform: "google", gclid: null, ...extra });
+
+    const { chat } = await leadFromMessage(started.body.token,
+      { gbraid: "GB-second", wbraid: "WB-second", utmContent: "second-group", landingPage: "/other", currentPage: "/other-page" }, "615-555-0192");
+    expect(chat).toMatchObject({ platform: "google", ...extra });
+    expect(chat.lead).toMatchObject({ platform: "google", ...extra });
+  });
+
+  it("an organic start that only carried the page fields does not block a later ad message, and keeps its own page fields", async () => {
+    const started = await startWith({ landingPage: "/", currentPage: "/contact" });
+    const { chat } = await leadFromMessage(started.body.token, { gbraid: "GB-late", utmContent: "late-group", landingPage: "/ad-landing", currentPage: "/ad-page" }, "615-555-0194");
+    expect(chat).toMatchObject({ platform: "google", gbraid: "GB-late", utmContent: "late-group", landingPage: "/", currentPage: "/contact" });
+    expect(chat.lead).toMatchObject({ platform: "google", gbraid: "GB-late", landingPage: "/", currentPage: "/contact" });
+  });
+
+  it("a ?src= platform is never replaced when a message brings a gbraid", async () => {
+    const started = await start("nextdoor");
+    const { chat } = await leadFromMessage(started.body.token, { gbraid: "GB-x", currentPage: "/p" }, "615-555-0193");
+    expect(chat.platform).toBe("nextdoor");
+    expect(chat.lead).toMatchObject({ platform: "nextdoor", gbraid: "GB-x", currentPage: "/p" });
+  });
+});
+
 describe("update_work_order", () => {
   it("creates no Lead until a phone number arrives, and never takes status or appointment from the model", async () => {
     const { body } = await start("gbp");

@@ -86,6 +86,12 @@ const startSchema = z.object({
   utmMedium: z.unknown().optional(),
   utmCampaign: z.unknown().optional(),
   gclid: z.unknown().optional(),
+  // MORE AD ATTRIBUTION (2026-12-19): same rule as the four above - never a 400.
+  wbraid: z.unknown().optional(),
+  gbraid: z.unknown().optional(),
+  utmContent: z.unknown().optional(),
+  landingPage: z.unknown().optional(),
+  currentPage: z.unknown().optional(),
 }).strip();
 
 bookingChatRouter.post("/start", door(async (req, res) => {
@@ -101,6 +107,11 @@ bookingChatRouter.post("/start", door(async (req, res) => {
     utmMedium: cleanAttribution(body.data.utmMedium, 200),
     utmCampaign: cleanAttribution(body.data.utmCampaign, 200),
     gclid: cleanAttribution(body.data.gclid, 512),
+    wbraid: cleanAttribution(body.data.wbraid, 512),
+    gbraid: cleanAttribution(body.data.gbraid, 512),
+    utmContent: cleanAttribution(body.data.utmContent, 200),
+    landingPage: cleanAttribution(body.data.landingPage, 500),
+    currentPage: cleanAttribution(body.data.currentPage, 500),
   });
   if (!result.ok) {
     res.status(429).json({ error: "too_many_chats", reply: result.reply });
@@ -124,6 +135,11 @@ const messageSchema = z.object({
   utmMedium: z.unknown().optional(),
   utmCampaign: z.unknown().optional(),
   gclid: z.unknown().optional(),
+  wbraid: z.unknown().optional(),
+  gbraid: z.unknown().optional(),
+  utmContent: z.unknown().optional(),
+  landingPage: z.unknown().optional(),
+  currentPage: z.unknown().optional(),
 });
 
 bookingChatRouter.post("/:token/message", door(async (req, res) => {
@@ -137,6 +153,11 @@ bookingChatRouter.post("/:token/message", door(async (req, res) => {
     utmMedium: cleanAttribution(body.data.utmMedium, 200),
     utmCampaign: cleanAttribution(body.data.utmCampaign, 200),
     gclid: cleanAttribution(body.data.gclid, 512),
+    wbraid: cleanAttribution(body.data.wbraid, 512),
+    gbraid: cleanAttribution(body.data.gbraid, 512),
+    utmContent: cleanAttribution(body.data.utmContent, 200),
+    landingPage: cleanAttribution(body.data.landingPage, 500),
+    currentPage: cleanAttribution(body.data.currentPage, 500),
   });
   if (!out.found) {
     res.status(404).json(NOT_FOUND);

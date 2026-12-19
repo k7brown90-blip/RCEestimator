@@ -135,6 +135,12 @@ export async function startChat(input: {
   utmMedium?: string | null;
   utmCampaign?: string | null;
   gclid?: string | null;
+  // MORE AD ATTRIBUTION (2026-12-19): gbraid / wbraid count like a gclid for the platform.
+  wbraid?: string | null;
+  gbraid?: string | null;
+  utmContent?: string | null;
+  landingPage?: string | null;
+  currentPage?: string | null;
 }): Promise<StartResult> {
   const visitorIpHash = input.visitorIp ? hashVisitorIp(input.visitorIp) : null;
 
@@ -153,10 +159,12 @@ export async function startChat(input: {
   const src = input.src?.trim().slice(0, 100) || null;
   const utmSource = input.utmSource ?? null;
   const gclid = input.gclid ?? null;
+  const wbraid = input.wbraid ?? null;
+  const gbraid = input.gbraid ?? null;
   // A ?src= keeps deciding the platform exactly as before. With no src, the tracking decides it by the same rule
   // as POST /leads (platformFromAttribution: gclid / utm_source=google -> google, utm_source=x -> x), so the Lead
   // reads "web · google" or "web · x", not "web · unknown".
-  const platform = src ? platformFromSrc(src) : platformFromAttribution(utmSource, gclid);
+  const platform = src ? platformFromSrc(src) : platformFromAttribution(utmSource, gclid ?? gbraid ?? wbraid);
   const token = crypto.randomBytes(32).toString("base64url");
   await prisma.bookingChat.create({
     data: {
@@ -167,6 +175,11 @@ export async function startChat(input: {
       utmMedium: input.utmMedium ?? null,
       utmCampaign: input.utmCampaign ?? null,
       gclid,
+      wbraid,
+      gbraid,
+      utmContent: input.utmContent ?? null,
+      landingPage: input.landingPage ?? null,
+      currentPage: input.currentPage ?? null,
       visitorIpHash,
       transcriptJson: JSON.stringify([entry("assistant", BOOKING_CHAT_GREETING)]),
     },
@@ -196,6 +209,11 @@ export type MessageAttribution = {
   utmMedium?: string | null;
   utmCampaign?: string | null;
   gclid?: string | null;
+  wbraid?: string | null;
+  gbraid?: string | null;
+  utmContent?: string | null;
+  landingPage?: string | null;
+  currentPage?: string | null;
 };
 
 async function runMessage(
@@ -226,10 +244,19 @@ async function runMessage(
   // BEFORE the model turn, because the lead create (tools.ts) re-reads the chat and copies these onto the Lead.
   const msgUtmSource = attribution?.utmSource ?? null;
   const msgGclid = attribution?.gclid ?? null;
-  const chatHasAttribution = Boolean(chat.utmSource || chat.utmMedium || chat.utmCampaign || chat.gclid);
-  const messageHasAttribution = Boolean(msgUtmSource || attribution?.utmMedium || attribution?.utmCampaign || msgGclid);
+  const msgWbraid = attribution?.wbraid ?? null;
+  const msgGbraid = attribution?.gbraid ?? null;
+  // "Holds attribution" means an AD SIGNAL (UTMs, a click id, utm_content). landingPage / currentPage are NOT counted:
+  // the website sends them for every visitor, organic ones too, so counting them would let an organic chat's start block
+  // an ad that lands later in the same session. Both page fields are still filled with the signals, never overwritten.
+  const chatHasAttribution = Boolean(
+    chat.utmSource || chat.utmMedium || chat.utmCampaign || chat.gclid || chat.wbraid || chat.gbraid || chat.utmContent,
+  );
+  const messageHasAttribution = Boolean(
+    msgUtmSource || attribution?.utmMedium || attribution?.utmCampaign || msgGclid || msgWbraid || msgGbraid || attribution?.utmContent,
+  );
   if (!chatHasAttribution && messageHasAttribution) {
-    const derivedPlatform = platformFromAttribution(msgUtmSource, msgGclid);
+    const derivedPlatform = platformFromAttribution(msgUtmSource, msgGclid ?? msgGbraid ?? msgWbraid);
     await prisma.bookingChat.update({
       where: { id: chatId },
       data: {
@@ -237,6 +264,11 @@ async function runMessage(
         utmMedium: attribution?.utmMedium ?? null,
         utmCampaign: attribution?.utmCampaign ?? null,
         gclid: msgGclid,
+        wbraid: msgWbraid,
+        gbraid: msgGbraid,
+        utmContent: attribution?.utmContent ?? null,
+        landingPage: chat.landingPage ?? attribution?.landingPage ?? null,
+        currentPage: chat.currentPage ?? attribution?.currentPage ?? null,
         ...(chat.platform === null && derivedPlatform ? { platform: derivedPlatform } : {}),
       },
     });
