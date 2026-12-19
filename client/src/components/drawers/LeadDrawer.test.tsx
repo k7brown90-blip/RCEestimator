@@ -630,5 +630,16 @@ describe("LeadDrawer — Ad tracking line", () => {
     renderWithProviders(<DrawerHost />, { route: "/leads?lead=lead-1" });
     const dialog = await screen.findByRole("dialog", { name: "Jane Homeowner" });
     expect(within(dialog).queryByText("Ad tracking:")).not.toBeInTheDocument();
+    expect(within(dialog).queryByText("Landing page:")).not.toBeInTheDocument();
+  });
+
+  // 2026-12-19 (plan lead-ad-attribution-fields): the ad group, the iOS/Safari click id, and the landing / sending pages.
+  it("adds utm_content to the tags, ticks a gbraid-only click, and shows the landing page and the page it was sent from", async () => {
+    mockCommon(lead({ utmSource: "google", utmMedium: "cpc", utmCampaign: "bigger-jobs", utmContent: "ev-charger", gclid: null, gbraid: "0AAAAA-gb", landingPage: "/services/ev-chargers", currentPage: "/contact" }));
+    renderWithProviders(<DrawerHost />, { route: "/leads?lead=lead-1" });
+    const dialog = await screen.findByRole("dialog", { name: "Jane Homeowner" });
+    expect(within(dialog).getByText("Ad tracking:").parentElement).toHaveTextContent("Ad tracking: google · cpc · bigger-jobs · ev-charger · Google click ID ✓");
+    expect(within(dialog).getByText("Google click ID ✓")).toHaveAttribute("title", "0AAAAA-gb");
+    expect(within(dialog).getByText("Landing page:").parentElement).toHaveTextContent("Landing page: /services/ev-chargers · sent from /contact");
   });
 });

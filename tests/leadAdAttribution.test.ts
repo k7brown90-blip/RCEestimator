@@ -145,3 +145,52 @@ describe("POST /leads: platform falls back to x from the ad attribution", () => 
     expect(sent.body.platform).toBeNull();
   });
 });
+
+// Website overhaul (2026-12-19, Kyle: "Add GBP and Print platforms"): GBP and brochure-QR leads are counted on their own,
+// never as Google Ads and never as unknown.
+describe("POST /leads: platform falls back to gbp / print from the ad attribution", () => {
+  it("utm_source=gbp with no gclid is a Google Business Profile lead, not a Google Ads one", async () => {
+    const res = await post({ utmSource: "gbp", utmMedium: "organic", utmCampaign: "appointments" }).expect(201);
+    expect(res.body).toMatchObject({ platform: "gbp", utmSource: "gbp", utmMedium: "organic", utmCampaign: "appointments", gclid: null });
+  });
+
+  it("utm_source=print with no gclid is a Print lead", async () => {
+    const res = await post({ utmSource: "print", utmMedium: "brochure", utmCampaign: "handoff" }).expect(201);
+    expect(res.body).toMatchObject({ platform: "print", utmSource: "print", utmMedium: "brochure", utmCampaign: "handoff" });
+  });
+
+  it("a gclid still wins over utm_source=gbp", async () => {
+    const res = await post({ utmSource: "gbp", gclid: "Cj0KCQiA-gbp" }).expect(201);
+    expect(res.body.platform).toBe("google");
+  });
+
+  it("stores wbraid, gbraid, utmContent, landingPage and currentPage, and the drawer's read returns them", async () => {
+    const res = await post({
+      utmSource: "google", utmMedium: "cpc", utmCampaign: "bigger-jobs-2026-11", utmContent: "ev-charger",
+      gbraid: "0AAAAA-gb", wbraid: "Cl0KCQ-wb", landingPage: "/services/ev-chargers", currentPage: "/contact",
+    }).expect(201);
+    const read = await request(app).get(`/leads/${res.body.id}`).expect(200);
+    expect(read.body).toMatchObject({
+      utmContent: "ev-charger", gbraid: "0AAAAA-gb", wbraid: "Cl0KCQ-wb", landingPage: "/services/ev-chargers", currentPage: "/contact",
+    });
+  });
+
+  it("a gbraid or wbraid with no gclid is a Google lead, winning over utm_source", async () => {
+    const gb = await post({ utmSource: "gbp", gbraid: "0AAAAA-only" }).expect(201);
+    expect(gb.body.platform).toBe("google");
+    const wb = await post({ utmSource: "print", wbraid: "Cl0KCQ-only" }).expect(201);
+    expect(wb.body.platform).toBe("google");
+  });
+
+  it("the new fields are trimmed, blank -> null, and sliced, never refused", async () => {
+    const res = await post({ utmContent: "   ", landingPage: `/${"p".repeat(600)}`, gbraid: 7 }).expect(201);
+    expect(res.body.utmContent).toBeNull();
+    expect(res.body.landingPage).toHaveLength(500);
+    expect(res.body.gbraid).toBeNull();
+  });
+
+  it("a platform sent as \"Google Business Profile\" is gbp, not google", async () => {
+    const res = await post({ platform: "Google Business Profile" }).expect(201);
+    expect(res.body.platform).toBe("gbp");
+  });
+});

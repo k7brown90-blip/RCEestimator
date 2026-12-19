@@ -14,16 +14,20 @@
  */
 
 // "x" added 2026-12-13 (the X profile work order): leads from X posts are tagged by their utm_source.
-export const LEAD_PLATFORMS = ["google", "yelp", "nextdoor", "angi", "x", "referral", "repeat_customer", "other"] as const;
+// "gbp" and "print" added 2026-12-19 (website overhaul; Kyle: "Add GBP and Print platforms"): the Google Business Profile
+// links (utm_source=gbp) and the brochure QR (utm_source=print) are counted apart from Google Ads, never as "google".
+export const LEAD_PLATFORMS = ["google", "gbp", "yelp", "nextdoor", "angi", "x", "print", "referral", "repeat_customer", "other"] as const;
 export type LeadPlatform = (typeof LEAD_PLATFORMS)[number];
 
 /** How each value reads on a screen. */
 export const LEAD_PLATFORM_LABELS: Record<LeadPlatform, string> = {
   google: "Google",
+  gbp: "Google Business Profile",
   yelp: "Yelp",
   nextdoor: "Nextdoor",
   angi: "Angi",
   x: "X",
+  print: "Print",
   referral: "Referral",
   repeat_customer: "Repeat customer",
   other: "Other",
@@ -46,6 +50,8 @@ export function normalizeLeadPlatform(value: unknown): LeadPlatform | null {
   const v = value.trim().toLowerCase().replace(/[\s-]+/g, "_");
   if (isLeadPlatform(v)) return v;
   if (v === "twitter") return "x";
+  // Checked before the prefix loop, which would otherwise read "google_business_profile" as Google Ads.
+  if (GBP_NAMES.has(v)) return "gbp";
   for (const p of LEAD_PLATFORMS) {
     // One letter is too short to prefix-match: "x" must not claim "xfinity".
     if (p !== "x" && v.startsWith(p)) return p;
@@ -57,12 +63,17 @@ export function normalizeLeadPlatform(value: unknown): LeadPlatform | null {
 /** utm_source values that mean the visitor came from X. */
 const X_UTM_SOURCES = new Set(["x", "twitter", "x.com", "twitter.com", "t.co"]);
 
+/** Spellings of the Google Business Profile (normalised: lower case, spaces/dashes -> "_"). */
+const GBP_NAMES = new Set(["gbp", "google_business_profile", "google_business", "google_my_business", "gmb", "business_profile"]);
+
 /**
  * The platform a website lead's ad tracking implies, for a lead that arrived with no platform of its
  * own. ONE rule for both website doors (POST /leads and the booking chat):
- * - a Google click id, or utm_source=google -> "google" (unchanged from 2026-12-07; a gclid wins
- *   over any utm_source);
+ * - a Google click id, or utm_source=google -> "google" (unchanged from 2026-12-07; a click id wins
+ *   over any utm_source). Callers pass gclid, else gbraid, else wbraid as the click id (2026-12-19:
+ *   iOS/Safari ad clicks carry gbraid / wbraid instead of a gclid);
  * - utm_source x / twitter (2026-12-13) -> "x";
+ * - utm_source gbp (2026-12-19) -> "gbp"; utm_source print -> "print";
  * - anything else -> null (the tracking line still shows the UTM values).
  */
 export function platformFromAttribution(utmSource: string | null | undefined, gclid: string | null | undefined): LeadPlatform | null {
@@ -70,6 +81,8 @@ export function platformFromAttribution(utmSource: string | null | undefined, gc
   const source = typeof utmSource === "string" ? utmSource.trim().toLowerCase() : "";
   if (source === "google") return "google";
   if (X_UTM_SOURCES.has(source)) return "x";
+  if (GBP_NAMES.has(source.replace(/[\s-]+/g, "_"))) return "gbp";
+  if (source === "print") return "print";
   return null;
 }
 

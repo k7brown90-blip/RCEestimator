@@ -749,6 +749,12 @@ export type Lead = {
   utmMedium?: string | null;
   utmCampaign?: string | null;
   gclid?: string | null;
+  /** More ad attribution (2026-12-19): iOS/Safari click ids, the ad group, and the landing / sending pages. */
+  wbraid?: string | null;
+  gbraid?: string | null;
+  utmContent?: string | null;
+  landingPage?: string | null;
+  currentPage?: string | null;
   status: LeadStatus;
   leadStatus?: LeadPipelineStatus;
   notes?: string | null;

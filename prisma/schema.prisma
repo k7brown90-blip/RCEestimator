@@ -1635,6 +1635,14 @@ model Lead {
   utmMedium         String?
   utmCampaign       String?
   gclid             String?
+  // MORE AD ATTRIBUTION (2026-12-19, plan lead-ad-attribution-fields; the Gemini/Grok weekly review): iOS/Safari ad clicks carry
+  // gbraid / wbraid instead of gclid (either one tags the lead Google, like a gclid), utm_content names the ad group, and the
+  // landing page / page the form was sent from tie a booked job to its landing page. Same rules as the four above.
+  wbraid            String?
+  gbraid            String?
+  utmContent        String?
+  landingPage       String?
+  currentPage       String?
   // "new" | "contacted" | "converted" | "lost". CONVERTED = an OPPORTUNITY (Kyle, 2026-09-20:
   // "When a lead gets converted it should be considered an opportunity"): account + address +
   // job created and the account enrolled on the newsletter list. Nothing is WON at the lead

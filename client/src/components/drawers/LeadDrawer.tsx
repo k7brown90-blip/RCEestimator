@@ -195,8 +195,11 @@ export function LeadDrawer({ id, onClose }: { id: string; onClose: () => void })
   const closed = lead?.status === "lost" || visit?.status === "completed" || visit?.status === "cancelled";
   const address = lead ? displayAddress(lead) : null;
   // Google Ads attribution (2026-12-07): blanks skipped so a stray space never prints a dangling " · ".
-  const adTags = lead ? [lead.utmSource, lead.utmMedium, lead.utmCampaign].map((v) => v?.trim()).filter((v): v is string => !!v) : [];
-  const adClickId = lead?.gclid?.trim() || null;
+  // utm_content (the ad group) and the iOS/Safari click ids gbraid / wbraid joined 2026-12-19 (plan lead-ad-attribution-fields).
+  const adTags = lead ? [lead.utmSource, lead.utmMedium, lead.utmCampaign, lead.utmContent].map((v) => v?.trim()).filter((v): v is string => !!v) : [];
+  const adClickId = lead?.gclid?.trim() || lead?.gbraid?.trim() || lead?.wbraid?.trim() || null;
+  const landingPage = lead?.landingPage?.trim() || null;
+  const sentFrom = lead?.currentPage?.trim() || null;
 
   /*
     Platform beside source, because they are different facts (Kyle, 2026-09-20): source is HOW it
@@ -240,6 +243,12 @@ export function LeadDrawer({ id, onClose }: { id: string; onClose: () => void })
                     <span title={adClickId}>Google click ID ✓</span>
                   </>
                 )}
+              </p>
+            )}
+            {(landingPage || sentFrom) && (
+              <p>
+                <span className="text-rce-soft">Landing page:</span> {landingPage ?? "—"}
+                {sentFrom && sentFrom !== landingPage ? <> · <span className="text-rce-soft">sent from</span> {sentFrom}</> : null}
               </p>
             )}
             {lead.followUpDate && <p><span className="text-rce-soft">Follow up:</span> {formatDay(lead.followUpDate)}{lead.followUpReason ? ` — ${lead.followUpReason.replaceAll("_", " ")}` : ""}</p>}

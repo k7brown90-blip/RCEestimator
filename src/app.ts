@@ -510,7 +510,7 @@ app.post("/leads", asyncHandler(async (req, res) => {
     return;
   }
 
-  const body = req.body as { name?: string; email?: string; phone?: string; source?: string; platform?: string; notes?: string; address?: string; jobType?: string; callType?: string; referredBy?: string; urgentFlag?: boolean; warrantyCall?: boolean; warrantyNote?: string; estimateId?: string; existingVisitId?: string; contactPreference?: string; leadStatus?: string; bestTimeToReach?: string; customerId?: string; propertyId?: string; smsConsent?: boolean; utmSource?: unknown; utmMedium?: unknown; utmCampaign?: unknown; gclid?: unknown };
+  const body = req.body as { name?: string; email?: string; phone?: string; source?: string; platform?: string; notes?: string; address?: string; jobType?: string; callType?: string; referredBy?: string; urgentFlag?: boolean; warrantyCall?: boolean; warrantyNote?: string; estimateId?: string; existingVisitId?: string; contactPreference?: string; leadStatus?: string; bestTimeToReach?: string; customerId?: string; propertyId?: string; smsConsent?: boolean; utmSource?: unknown; utmMedium?: unknown; utmCampaign?: unknown; gclid?: unknown; wbraid?: unknown; gbraid?: unknown; utmContent?: unknown; landingPage?: unknown; currentPage?: unknown };
   if (!body.name || typeof body.name !== "string" || !body.name.trim()) {
     res.status(400).json({ error: "name is required" });
     return;
@@ -527,11 +527,18 @@ app.post("/leads", asyncHandler(async (req, res) => {
   const utmMedium = cleanAttribution(body.utmMedium, 200);
   const utmCampaign = cleanAttribution(body.utmCampaign, 200);
   const gclid = cleanAttribution(body.gclid, 512);
+  // More attribution (2026-12-19, plan lead-ad-attribution-fields): the iOS/Safari click ids, the ad group (utm_content) and the
+  // landing / sending pages. Same cleaning, never refused.
+  const wbraid = cleanAttribution(body.wbraid, 512);
+  const gbraid = cleanAttribution(body.gbraid, 512);
+  const utmContent = cleanAttribution(body.utmContent, 200);
+  const landingPage = cleanAttribution(body.landingPage, 500);
+  const currentPage = cleanAttribution(body.currentPage, 500);
   // No platform sent, but the tracking names one (a Google click id or utm_source=google -> google;
   // utm_source=x -> x, 2026-12-13) -> the drawer reads "web · google" / "web · x", not "web · unknown".
   // A platform that WAS sent is never overridden ("sent" = non-blank; a blank one is no platform at all).
   const platformSent = typeof body.platform === "string" ? body.platform.trim() !== "" : body.platform != null;
-  const platform = platformSent ? normalizeLeadPlatform(body.platform) : platformFromAttribution(utmSource, gclid);
+  const platform = platformSent ? normalizeLeadPlatform(body.platform) : platformFromAttribution(utmSource, gclid ?? gbraid ?? wbraid);
   if (body.platform && !platform) {
     logSystemEvent("warn", "leads", `Intake sent an unrecognised platform "${String(body.platform)}" — stored as unknown`, {
       route: "POST /leads", name: body.name.trim(), source: body.source ?? "email",
@@ -549,6 +556,11 @@ app.post("/leads", asyncHandler(async (req, res) => {
       utmMedium,
       utmCampaign,
       gclid,
+      wbraid,
+      gbraid,
+      utmContent,
+      landingPage,
+      currentPage,
       notes: body.notes?.trim() || null,
       address: body.address?.trim() || null,
       jobType: body.jobType?.trim() || null,
